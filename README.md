@@ -30,11 +30,6 @@ RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 - 新增大 Diff 分批审查。按文件、hunk 和变更行拆分，保留增删原文与新旧行号。模型输入超出限制时会进一步拆分，任务详情和 Markdown 报告会列出已审和未审的范围。[846667d](https://github.com/kskszq/RevLoop/commit/846667d5d784ea1d0bd34e03cdf4238a30ea6743)
 - 新增两套离线评测数据。PR Diff 审查集包含 100 条样本（40 条带问题标注、60 条无问题样本）。Prompt 演进回放集包含 130 条样本（104 条验证样本、26 条留出样本）。[846667d](https://github.com/kskszq/RevLoop/commit/846667d5d784ea1d0bd34e03cdf4238a30ea6743)
 
-### 2026-12-05
-
-- 导入 RevLoop 项目源码，包括 GitHub PR 多 Agent 审查、Webhook 接入、Web 管理台、任务与报告存储，以及 Prompt 和 Skill 评测。[dde2ee6](https://github.com/kskszq/RevLoop/commit/dde2ee605fe5faf677b0b2f274a0442b36915fde)
-- 初始化 GitHub 仓库和 README。[fd03634](https://github.com/kskszq/RevLoop/commit/fd03634d648a486777ffe585eb69d96c73c07508)
-
 [查看完整提交历史](https://github.com/kskszq/RevLoop/commits/main/)
 
 ## 大 Diff 分批审查
