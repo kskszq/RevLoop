@@ -10,6 +10,7 @@ from typing import Any, Dict
 
 from .config import Settings
 from .auth import Principal
+from .batch_review import ReviewConflict
 from .github import verify_signature
 from .metrics import metrics
 from .modes import public_taxonomy, resolve_mode
@@ -287,19 +288,21 @@ class ApiHandler(BaseHTTPRequestHandler):
                 feedback_match.group(1), principal.tenant_id
             )})
             return
-        if report_match:
-            task = self.service.store.get(report_match.group(1), principal.tenant_id)
-            if not task or not task.get("report"):
-                self._send_json(404, {"error": "task or report not found"})
-                return
-            self._send_text(200, to_markdown(task["report"]), "text/markdown; charset=utf-8")
-            return
-        if task_match:
-            task = self.service.store.get(task_match.group(1), principal.tenant_id)
-            if not task:
+        if report_match or task_match:
+            match = report_match or task_match
+            task = self.service.store.get(match.group(1), principal.tenant_id)
+            if not task or not self.service.store.repository_allowed(principal.tenant_id, task["repository"]):
                 self._send_json(404, {"error": "task not found"})
                 return
-            self._send_json(200, task)
+            details = self.service.batch_review.details(task)
+            if task_match:
+                self._send_json(200, details)
+                return
+            report = details.get("report") or details.get("partial_report")
+            if not report:
+                self._send_json(404, {"error": "task or report not found"})
+                return
+            self._send_text(200, to_markdown(report), "text/markdown; charset=utf-8")
             return
         self._send_json(404, {"error": "not found"})
 
@@ -560,6 +563,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._send_json(200 if ok else 404, {"activated": ok})
                 return
             self._send_json(404, {"error": "not found"})
+        except ReviewConflict as exc:
+            self._send_json(409, {"error": str(exc)})
         except ValueError as exc:
             self._send_json(400, {"error": str(exc)})
         except PermissionError as exc:

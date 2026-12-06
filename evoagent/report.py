@@ -1,8 +1,11 @@
+# 报告渲染：把结构化审查结果转换为 Markdown，供报告接口和 GitHub 评论复用。
+
 from typing import Any, Dict
 
 
+# 按报告结构渲染摘要、问题、证据、修复与执行信息，供下载和评论复用。
 def to_markdown(report: Dict[str, Any]) -> str:
-    title = "# EvoAgent PR Review"
+    title = "# RevLoop PR Review"
     if report.get("pull_request") is not None:
         title += " — #%s" % report["pull_request"]
     lines = [
@@ -17,6 +20,27 @@ def to_markdown(report: Dict[str, Any]) -> str:
     ]
     run_mode = report.get("run_mode") or {}
     execution = report.get("execution") or {}
+    coverage = execution.get("coverage")
+    if coverage is not None:
+        lines.extend(["## Diff coverage", "",
+                      "- Text batches: %s/%s complete" % (coverage["completed"], coverage["total"])])
+        for batch in coverage.get("batches", []):
+            label = "Reviewed" if batch["status"] == "completed" else "Unreviewed"
+            ranges = []
+            for span in batch["ranges"]:
+                line = str(span["start"])
+                if span["end"] != span["start"]:
+                    line += "-%s" % span["end"]
+                fragment = ""
+                if "fragment_length" in span:
+                    fragment = " (character offset %s, length %s)" % (
+                        span["offset"], span["fragment_length"],
+                    )
+                ranges.append(f"- `{span['path']}` hunk {span['hunk']}, {span['side']} line {line}{fragment}")
+            lines.extend(["", "**%s batch %s**" % (label, batch["id"]), *ranges])
+        for item in coverage.get("metadata", []):
+            lines.append("- File metadata: %s (%s)" % (item["path"], item["kind"]))
+        lines.append("")
     if run_mode:
         lines.extend([
             "## Execution facts",
@@ -64,7 +88,8 @@ def to_markdown(report: Dict[str, Any]) -> str:
         ])
     findings = report.get("findings", [])
     if not findings:
-        lines.append("✅ No actionable issue detected in the added lines.")
+        lines.append("No actionable issue in the reviewed text." if coverage is not None else
+                     "✅ No actionable issue detected in the added lines.")
         return "\n".join(lines) + "\n"
     lines.extend(["## Findings", ""])
     icons = {"critical": "🚨", "high": "🔴", "medium": "🟠", "low": "🟡"}
@@ -75,7 +100,8 @@ def to_markdown(report: Dict[str, Any]) -> str:
                 "### %d. %s %s" % (index, icons.get(severity, "•"), item.get("title", "Finding")),
                 "",
                 "`%s:%s` · **%s** · `%s`" % (
-                    item.get("path", ""), item.get("line", 0), severity.upper(), item.get("rule_id", "")),
+                    item.get("path", ""), ("old " if item.get("line_side") == "old" else "") + str(item.get("line", 0)),
+                    severity.upper(), item.get("rule_id", "")),
                 "",
                 item.get("explanation", ""),
                 "",

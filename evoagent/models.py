@@ -54,6 +54,7 @@ class Finding:
     # Canonical taxonomy used for evaluation.  rule_id remains an internal or
     # reviewer-specific label and is not required to be stable across models.
     cwe: Optional[str] = None
+    line_side: str = "new"
 
     def to_dict(self) -> Dict[str, Any]:
         value = asdict(self)

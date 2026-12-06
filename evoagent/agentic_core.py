@@ -132,6 +132,7 @@ class BoundedRole:
     ) -> Dict[str, Any]:
         started = time.monotonic()
         observations: List[dict] = []
+        # 同一角色可能在不同阶段再次运行；先记录基线，本轮预算只计算新增调用。
         starting_tokens = sum(
             item.input_tokens + item.output_tokens
             for item in ledger.model_calls if item.role == self.name
@@ -166,11 +167,13 @@ class BoundedRole:
                     ledger.trace(
                         self.name, "working_memory_unavailable", error=str(exc)[:500],
                     )
+            lossless = getattr(self.client, "lossless", False)
             managed, context_stats = self.context_manager.build_managed_context(
                 current_context, tools.catalog(), observations,
                 max(0, self.token_budget - used),
                 max(0, int(self.time_budget - elapsed)),
                 system_prompt=self.prompt, max_output_tokens=output_allowance,
+                preserve_diff=lossless,
             )
             ledger.trace(
                 self.name, "context_prepared", step=step,
@@ -179,16 +182,22 @@ class BoundedRole:
                 observations_summarized=context_stats["observations"]["summarized"],
                 observations_dropped=context_stats["observations"]["dropped"],
             )
-            action = self.client.complete_json(
-                self.name, self.prompt,
-                json.dumps(managed, ensure_ascii=False, default=str),
-                ledger, max_tokens=output_allowance,
-            )
+            request = json.dumps(managed, ensure_ascii=False, default=str)
+            if lossless:
+                action = self.client.complete_role(
+                    self.name, self.prompt, request, ledger, output_allowance,
+                    self.token_budget - used, allow_tools=bool(tools.names()),
+                )
+            else:
+                action = self.client.complete_json(
+                    self.name, self.prompt, request, ledger, max_tokens=output_allowance,
+                )
             kind = str(action.get("action", "")).strip().lower()
             ledger.trace(
                 self.name, "autonomous_decision", step=step, action=kind,
                 tool=str(action.get("tool", "")), reason=str(action.get("reason", ""))[:500],
             )
+            # 模型只能结束或申请工具调用；其他动作视为协议错误，防止无界循环。
             if kind == "final":
                 action["_observations"] = observations
                 action["_steps"] = step
@@ -208,6 +217,7 @@ class BoundedRole:
                     "step": step, "tool": tool_name, "ok": False,
                     "error": str(exc)[:1000],
                 }
+            # 工具失败也作为结构化观察反馈给模型，让它能修正查询而不是丢失上下文。
             observations.append(observation)
             if self.observation_sink is not None:
                 try:
@@ -225,7 +235,8 @@ class BoundedRole:
 
 
 def _parse_findings(result: dict, parsed: ParsedDiff, role: str) -> List[Finding]:
-    valid = {(item.path, item.line) for item in parsed.added_lines}
+    valid = {("new", item.path, item.line) for item in parsed.added_lines}
+    valid.update(("old", item.path, item.line) for item in parsed.removed_lines)
     evidence = _collect_evidence(result.get("_observations") or [])
     findings = []
     for raw in result.get("findings") or []:
@@ -233,7 +244,8 @@ def _parse_findings(result: dict, parsed: ParsedDiff, role: str) -> List[Finding
             path, line = str(raw.get("path", "")), int(raw.get("line", 0))
         except (TypeError, ValueError):
             continue
-        if (path, line) not in valid:
+        side = str(raw.get("line_side", "new"))
+        if (side, path, line) not in valid:
             continue
         try:
             severity = Severity(str(raw.get("severity", "medium")).lower())
@@ -252,7 +264,7 @@ def _parse_findings(result: dict, parsed: ParsedDiff, role: str) -> List[Finding
             rule_id=str(raw.get("rule_id", "LLM-REVIEW"))[:80],
             cwe=str(raw.get("cwe", "")).strip().upper() or None,
             severity=severity, title=str(raw.get("title", "Review finding"))[:200],
-            explanation=str(raw.get("explanation", ""))[:4000], path=path, line=line,
+            explanation=str(raw.get("explanation", ""))[:4000], path=path, line=line, line_side=side,
             evidence=str(raw.get("evidence", ""))[:500],
             fix=str(raw.get("fix", ""))[:4000], test=str(raw.get("test", ""))[:4000],
             confidence=max(0.0, min(1.0, confidence)), evidence_refs=refs,
@@ -390,12 +402,14 @@ class AgenticReviewer(Reviewer):
             task_id, diff, parsed, suite, ledger, enabled, scanners, memory_context,
             available_skills, requested_skills,
         )
+        # 模型终审后仍执行确定性门禁；角色同意并不等于可以直接发布。
         gated = self.gate.apply(findings, parsed)
         ledger.trace("evidence-gate", "completed", **gated.checks)
-        self._persist_task_memory(
-            task_id, tenant_id, repository, findings, gated,
-            parsed.files, collaboration,
-        )
+        if getattr(self, "persist_review_memory", True):
+            self._persist_task_memory(
+                task_id, tenant_id, repository, findings, gated,
+                parsed.files, collaboration,
+            )
         execution = ledger.summary()
         context_management = self.context_manager.summary(task_id)
         execution["context_management"] = context_management
@@ -509,6 +523,7 @@ class AgenticReviewer(Reviewer):
                 "revision_rounds": 0,
             }
 
+        # 扫描、分派和角色结果分别保存恢复点，任务重试时可以复用已完成的阶段。
         if not session.get("scanner_complete"):
             rule_findings, _, scanner_components = self._scan(
                 diff, parsed, ledger, scanners,
@@ -541,6 +556,21 @@ class AgenticReviewer(Reviewer):
                 decision.get("delegations"), worker_roles, parsed.files,
                 set(available_skills), requested_skills,
             )
+            if getattr(self.client, "lossless", False):
+                distinct = {}
+                for assignment in session["delegations"]:
+                    distinct.setdefault(assignment["worker"], assignment)
+                for baseline in self._normalize_delegations([], worker_roles, parsed.files, set(available_skills), requested_skills):
+                    distinct.setdefault(baseline["worker"], baseline)
+                session["delegations"] = list(distinct.values())
+                for assignment in distinct.values():
+                    optional = [name for name in assignment["skills"] if name not in requested_skills]
+                    preferred = ("security-review",) if assignment["worker"] == "security" else (
+                        "code-quality", "correctness-review", "reliability-review",
+                    )
+                    optional.sort(key=lambda name: preferred.index(name) if name in preferred else len(preferred))
+                    assignment["skills"] = list(dict.fromkeys(requested_skills + optional[:1]))
+                    assignment["files"] = parsed.files
             session["lead_delegation"] = self._public_decision(decision)
             session["risk_level"] = self._normalize_risk_level(
                 decision.get("risk_level")
@@ -556,6 +586,8 @@ class AgenticReviewer(Reviewer):
             self._save_lead_session(task_id, session, ledger)
 
         risk_level = self._normalize_risk_level(session.get("risk_level"))
+        # 普通任务默认 Lead 分派、双 Worker、Critic、Lead 终审，共 5 次模型调用。
+        # 高风险任务才开放 Worker/Critic 多步取证，并增加一次 Lead 检查和最多一轮返工。
         high_risk = risk_level == "high"
         self._run_pending_assignments(
             task_id, session, diff, parsed, suite, ledger,
@@ -572,6 +604,7 @@ class AgenticReviewer(Reviewer):
         if high_risk:
             candidates = self._session_candidates(session)
             if not session["lead_assessments"]:
+                lightweight = getattr(self.client, "lossless", False)
                 assessment = self._run_lead(
                     "assess-workers", {
                         **self._model_diff(
@@ -579,8 +612,9 @@ class AgenticReviewer(Reviewer):
                             focus_files=[item.path for item in candidates],
                         ),
                         "assignments": session["delegations"],
-                        "worker_results": list(session["worker_results"].values()),
-                        "candidate_findings": [item.to_dict() for item in candidates],
+                        "worker_results": [] if lightweight else list(session["worker_results"].values()),
+                        "candidate_findings": ([{"path": item.path, "line": item.line, "rule_id": item.rule_id}
+                                                for item in candidates] if lightweight else [item.to_dict() for item in candidates]),
                         "revision_round": 0,
                         "remaining_revision_rounds": 1,
                         "recalled_memory": memory_context,
@@ -597,6 +631,7 @@ class AgenticReviewer(Reviewer):
             revision_assignments = []
             for request in requests:
                 key = "1:%s" % request["assignment_id"]
+                # 返工使用“轮次:分派 ID”作为独立标识，恢复时不重复执行已有返工结果。
                 if key in session["revision_results"]:
                     continue
                 original = next(
@@ -635,14 +670,17 @@ class AgenticReviewer(Reviewer):
 
         candidates = self._session_candidates(session)
         session["candidate_findings_before_critic"] = len(candidates)
+        # Critic 复核完成后也单独存档，之后的 Lead 终审失败不会导致重复复核。
         if "critic" in enabled and not session.get("critic_complete"):
-            critic_result = self._run_critic(
-                diff, candidates,
-                str(final_assessment.get("critic_objective", "")),
-                suite, ledger, task_id, memory_context,
-                max_steps=1, allow_tools=False,
-            )
-            candidates, decisions = self._apply_critic(critic_result, candidates)
+            objective = str(final_assessment.get("critic_objective", ""))
+            if getattr(self.client, "lossless", False):
+                candidates, decisions = self._critic_batches(
+                    diff, candidates, objective, suite, ledger, task_id, session, memory_context, high_risk,
+                )
+            else:
+                critic_result = self._run_critic(diff, candidates, objective, suite, ledger, task_id, memory_context,
+                                                 max_steps=1, allow_tools=False)
+                candidates, decisions = self._apply_critic(critic_result, candidates)
             session["critic_decisions"] = decisions
             session["critic_candidates"] = [item.to_dict() for item in candidates]
             session["critic_complete"] = True
@@ -658,6 +696,8 @@ class AgenticReviewer(Reviewer):
             session["critic_candidates"] = [item.to_dict() for item in candidates]
             session["critic_complete"] = True
 
+        if not session["lead_final"] and getattr(self.client, "lossless", False):
+            session["lead_final"] = self._final_batches(diff, candidates, suite, ledger, task_id, session, memory_context)
         if not session["lead_final"]:
             final_decision = self._run_lead(
                 "finalize", {
@@ -678,6 +718,7 @@ class AgenticReviewer(Reviewer):
                     "recalled_memory": memory_context,
                 }, suite, ledger, task_id, max_steps=1, allow_tools=False,
             )
+            # 终审未返回索引时沿用已通过 Critic 的项；索引始终指向本轮候选列表。
             if "accepted_finding_indices" not in final_decision:
                 final_decision["accepted_finding_indices"] = [
                     int(item["finding_index"])
@@ -729,7 +770,7 @@ class AgenticReviewer(Reviewer):
                 tool_permissions=(
                     sorted(ROLE_PERMISSIONS[name])
                     if high_risk and name in {
-                        "security", "correctness-reliability",
+                        "security", "correctness-reliability", "critic",
                     } else []
                 ),
             )
@@ -737,9 +778,69 @@ class AgenticReviewer(Reviewer):
         ]
         return accepted, collaboration, components
 
+    @staticmethod
+    def _finding_groups(candidates):
+        size = 4
+        for start in range(0, max(len(candidates), 1), size):
+            yield start, candidates[start:start + size]
+
+    @staticmethod
+    def _finding_excerpt(finding):
+        return {"path": finding.path, "line": finding.line, "line_side": finding.line_side,
+                "rule_id": finding.rule_id, "title": finding.title, "severity": finding.severity.value,
+                "explanation": finding.explanation[:600], "evidence": finding.evidence,
+                "call_chain": finding.call_chain[:3], "evidence_refs": finding.evidence_refs[:3],
+                "confidence": finding.confidence, "fix": finding.fix[:250], "test": finding.test[:250]}
+
+    def _critic_batches(self, diff, candidates, objective, suite, ledger, task_id, session, memory, high_risk):
+        outcomes = session.setdefault("critic_groups", {})
+        reviewed, decisions = [], []
+        for start, group in self._finding_groups(candidates):
+            index = str(start)
+            if index not in outcomes:
+                response = self._run_critic(diff, group, objective, suite, ledger, task_id, memory,
+                                            max_steps=3 if high_risk else 1, allow_tools=high_risk)
+                items, votes = self._apply_critic(response, group)
+                outcomes[index] = {"findings": [item.to_dict() for item in items], "decisions": votes}
+                self._save_lead_session(task_id, session, ledger)
+            outcome = outcomes[index]
+            reviewed.extend(self._restore_findings(outcome["findings"]))
+            decisions.extend({**vote, "finding_index": start + vote["finding_index"]} for vote in outcome["decisions"])
+        return reviewed, decisions
+
+    def _final_batches(self, diff, candidates, suite, ledger, task_id, session, memory):
+        outcomes = session.setdefault("lead_final_groups", {})
+        accepted, adjustments = [], []
+        for start, group in self._finding_groups(candidates):
+            index = str(start)
+            if index not in outcomes:
+                decision = self._run_lead("finalize", {
+                    **self._model_diff(diff, task_id, "lead:finalize"),
+                    "candidate_findings": [{"finding_index": i, **self._finding_excerpt(item)}
+                                           for i, item in enumerate(group)],
+                    "critic_decisions": [{**vote, "finding_index": vote["finding_index"] - start}
+                                         for vote in session["critic_decisions"]
+                                         if start <= vote["finding_index"] < start + len(group)],
+                    "worker_results": [], "recalled_memory": memory,
+                }, suite, ledger, task_id)
+                outcomes[index] = self._public_decision(decision)
+                self._save_lead_session(task_id, session, ledger)
+            decision = outcomes[index]
+            accepted.extend(start + int(i) for i in decision["accepted_finding_indices"]
+                            if str(i).isdigit() and int(i) < len(group))
+            adjustments.extend({**item, "finding_index": start + int(item["finding_index"])}
+                               for item in decision.get("confidence_adjustments") or []
+                               if isinstance(item, dict) and str(item.get("finding_index", "")).isdigit()
+                               and int(item["finding_index"]) < len(group))
+        return {"action": "final", "accepted_finding_indices": accepted, "confidence_adjustments": adjustments}
+
+    # 按角色关注范围生成压缩 Diff 及其元数据，避免重复发送完整变更。
     def _model_diff(
         self, diff, context_key, label, focus_files=(), risk_domains=(),
     ):
+        if getattr(self.client, "lossless", False):
+            return {"diff": diff, "diff_context": {"format": "unified-diff-batch-v1"},
+                    "change_overview": self.client.overview}
         compressed = self.context_manager.compress_diff(
             diff, context_key, label, focus_files=focus_files,
             risk_domains=risk_domains,
@@ -863,6 +964,8 @@ class AgenticReviewer(Reviewer):
             }
             for index, item in enumerate(candidates)
         ]
+        if getattr(self.client, "lossless", False):
+            blinded = [{"finding_index": index, **self._finding_excerpt(item)} for index, item in enumerate(candidates)]
         working_memory_supplier, observation_sink = self._memory_hooks(context_key, "critic")
         role = BoundedRole(
             "critic", CRITIC_PROMPT + (
@@ -909,6 +1012,7 @@ class AgenticReviewer(Reviewer):
         if not pending:
             return
 
+        # 为一个 Worker 分派构造上下文与工具权限，执行后返回可保存的结果。
         def run(assignment):
             worker = assignment["worker"]
             selected_skills = [
@@ -921,7 +1025,7 @@ class AgenticReviewer(Reviewer):
             )
             if self.prompt_overlay:
                 prompt += "\nActive validated prompt overlay:\n" + self.prompt_overlay
-            if selected_skills:
+            if selected_skills and not getattr(self.client, "lossless", False):
                 prompt += "\n\nActive Agent Skills:\n" + "\n\n".join(
                     "<agent-skill name=\"%s\">\n%s\n</agent-skill>" % (
                         skill.name, skill.instructions,
@@ -956,7 +1060,8 @@ class AgenticReviewer(Reviewer):
                 ) + (
                     "Report only to the Lead. Return final findings with exact changed-line "
                     "evidence and address every required_evidence item."
-                ),
+                ) + (" Review additions and removals. For deleted evidence, use line_side='old', the old path and old line number."
+                     if getattr(self.client, "lossless", False) else ""),
             }
             tools = (
                 suite.registry(
@@ -965,20 +1070,17 @@ class AgenticReviewer(Reviewer):
             )
             if allow_tools:
                 self._register_skill_resource_tool(tools, selected_skills)
-            return role.run(
-                json.dumps(context, ensure_ascii=False),
-                tools, ledger,
-            )
+            return role.run(json.dumps(context, ensure_ascii=False), tools, ledger)
 
-        with ThreadPoolExecutor(max_workers=max(1, len(pending))) as pool:
+        failure = None
+        lossless = getattr(self.client, "lossless", False)
+        with ThreadPoolExecutor(max_workers=1 if lossless else max(1, len(pending))) as pool:
             futures = {pool.submit(run, item): item for item in pending}
             for future in as_completed(futures):
                 assignment = futures[future]
                 run_id = str(assignment.get("run_id") or assignment["assignment_id"])
                 try:
-                    findings = _parse_findings(
-                        future.result(), parsed, assignment["worker"]
-                    )
+                    findings = _parse_findings(future.result(), parsed, assignment["worker"])
                     result = {
                         "assignment_id": assignment["assignment_id"],
                         "run_id": run_id, "worker": assignment["worker"],
@@ -986,6 +1088,12 @@ class AgenticReviewer(Reviewer):
                         "findings": [item.to_dict() for item in findings], "error": "",
                     }
                 except Exception as exc:
+                    if lossless:
+                        self._save_lead_session(task_id, session, ledger)
+                        failure = failure or exc
+                        for waiting in futures:
+                            waiting.cancel()
+                        continue
                     result = {
                         "assignment_id": assignment["assignment_id"],
                         "run_id": run_id, "worker": assignment["worker"],
@@ -1000,6 +1108,8 @@ class AgenticReviewer(Reviewer):
                     findings=len(result["findings"]), revision_round=revision_round,
                 )
                 self._save_lead_session(task_id, session, ledger)
+        if failure:
+            raise failure
 
     @staticmethod
     def _normalize_delegations(
@@ -1198,6 +1308,7 @@ class AgenticReviewer(Reviewer):
                     evidence_refs=list(value.get("evidence_refs") or []),
                     call_chain=list(value.get("call_chain") or []),
                     source=str(value.get("source", "unknown")),
+                    line_side=str(value.get("line_side", "new")),
                 ))
             except (TypeError, ValueError):
                 continue
@@ -1246,7 +1357,7 @@ class AgenticReviewer(Reviewer):
         merged = {}
         for finding in findings:
             key = (
-                finding.path, finding.line,
+                finding.path, finding.line_side, finding.line,
                 canonical_identity(finding.rule_id, finding.cwe),
             )
             current = merged.get(key)

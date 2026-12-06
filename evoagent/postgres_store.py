@@ -6,6 +6,7 @@ dependency so local development can remain zero-config.
 """
 import hashlib
 import json
+from contextlib import contextmanager
 from typing import Any, Dict, Optional
 
 from .models import ReviewReport, TaskState, TraceEvent
@@ -142,6 +143,14 @@ class PostgresTaskStore:
                  json.dumps(payload), now, now, tenant_id),
             )
 
+    @contextmanager
+    def review_lock(self, task_id):
+        key = int.from_bytes(hashlib.sha256(task_id.encode()).digest()[:8], "big", signed=True)
+        with self._connect() as conn:
+            acquired = conn.execute("SELECT pg_try_advisory_lock(%s) AS acquired", (key,)).fetchone()
+            conn.commit()
+            yield acquired["acquired"]
+
     def transition(self, task_id: str, event: TraceEvent) -> None:
         with self._connect() as conn:
             conn.execute("UPDATE tasks SET state=%s,updated_at=%s WHERE id=%s", (event.state.value, event.created_at, task_id))
@@ -153,7 +162,7 @@ class PostgresTaskStore:
     def succeed(self, task_id: str, report: ReviewReport, event: TraceEvent) -> None:
         with self._connect() as conn:
             conn.execute(
-                "UPDATE tasks SET state=%s,report_json=%s::jsonb,updated_at=%s WHERE id=%s",
+                "UPDATE tasks SET state=%s,report_json=%s::jsonb,error=NULL,updated_at=%s WHERE id=%s",
                 (TaskState.SUCCESS.value, json.dumps(report.to_dict(), ensure_ascii=False), event.created_at, task_id),
             )
             conn.execute(

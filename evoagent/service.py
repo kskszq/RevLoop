@@ -1,9 +1,11 @@
 import hashlib
+from copy import copy
 import uuid
 from typing import Any, Dict, Optional
 
 from .agentic_core import AgenticReviewer
 from .auth import AuthManager
+from .batch_review import BatchReview, ENGINE, ReviewConflict, SNAPSHOT
 from .config import Settings
 from .context_manager import ContextManager
 from .evolution import EvolutionEngine
@@ -75,6 +77,7 @@ class ReviewService:
             ) if self.llm_config else None
         )
         self.reviewer = self._build_agentic_reviewer()
+        self.batch_review = BatchReview(self.store, self._batch_reviewer)
         self.harness = ReviewHarness(
             self.store, self.reviewer, settings.max_steps, settings.timeout_seconds,
             observability=self.observability,
@@ -186,7 +189,66 @@ class ReviewService:
         self, task_id: str, repository: str, pull_request: Optional[int],
         diff: str, tenant_id: str,
     ):
+        task = self.store.get(task_id, tenant_id)
+        if task and task["input"].get("review_engine") == ENGINE:
+            with self.store.review_lock(task_id) as acquired:
+                if not acquired:
+                    raise ReviewConflict("Task is already running")
+                task = self.store.get(task_id, tenant_id)
+                if task["state"] == "SUCCESS" and task["report"]:
+                    return self.harness._report_from_dict(task["report"])
+                if task["state"] == "CANCELLED":
+                    return None
+                return self.batch_review.run(task, diff)
         return self.harness.run(task_id, repository, pull_request, diff, tenant_id)
+
+    def _batch_reviewer(self, scoped_store, snapshot):
+        client = self.chat_client
+        if (getattr(client, "provider", None), getattr(client, "model", None), getattr(client, "base_url", None)) != (
+            snapshot["provider"], snapshot["model"], snapshot["base_url"],
+        ):
+            raise ReviewConflict("The pinned model is unavailable. Restore its configuration and resume.")
+        reviewer = copy(self.reviewer)
+        reviewer.store = scoped_store
+        reviewer.client = client
+        reviewer.prompt_overlay = snapshot["prompt"]
+        reviewer.structured_config = snapshot["structured"]
+        reviewer.default_token_budget = snapshot["role_budget"]
+        reviewer.enabled_roles = set(snapshot["roles"])
+        reviewer.context_manager = ContextManager(**snapshot["context"])
+        skills = [AgentSkill.from_artifact(item["artifact"], item["version"]) for item in snapshot["skills"]]
+        reviewer.skill_provider = lambda _tenant_id: skills
+        reviewer._summaries = {}
+        # Whole-task memory is consolidated only after the full PR review.
+        reviewer.persist_review_memory = False
+        return reviewer
+
+    def _save_review_snapshot(self, task_id, tenant_id, enabled_agents=None):
+        if not self.settings.review_batching_enabled:
+            return
+        active = self.store.get_active_skill_version("llm-review")
+        reviewer = self.reviewer
+        selected_roles = set(enabled_agents or reviewer.enabled_roles)
+        sizes = [reviewer._token_budget(role) for role in selected_roles]
+        context = reviewer.context_manager
+        skills = {skill.name: skill for skill in self._active_agent_skills(tenant_id)}
+        client = self.chat_client
+        snapshot = {
+            "provider": getattr(client, "provider", None), "model": getattr(client, "model", None),
+            "base_url": getattr(client, "base_url", None), "prompt": reviewer.prompt_overlay,
+            "prompt_version": active["version"] if active else None,
+            "structured": reviewer.structured_config, "roles": sorted(selected_roles),
+            "role_budget": reviewer.default_token_budget,
+            "context": {key: getattr(context, key) for key in (
+                "context_window_tokens", "input_token_budget", "diff_token_budget", "observation_token_budget",
+                "recent_observations", "map_chunk_tokens",
+            )},
+            "batch_tokens": max(128, min(context.diff_token_budget, context.input_token_budget // 4,
+                                         context.context_window_tokens // 4, min(sizes) // 5, 1600)),
+            "skill_versions": {name: item.version for name, item in skills.items()},
+            "skills": [{"version": item.version, "artifact": item.to_artifact()} for item in skills.values()],
+        }
+        self.store.save_checkpoint(task_id, SNAPSHOT, snapshot)
 
     def reload_skills(self) -> list:
         if self.llm_config:
@@ -251,11 +313,13 @@ class ReviewService:
             "source": source, "diff_bytes": len(encoded), "diff_sha256": hashlib.sha256(encoded).hexdigest(),
             "release_lane": assignment["lane"], "shadow": assignment["shadow"],
             "mode": RunMode.AGENTIC.value,
+            **({"review_engine": ENGINE} if self.settings.review_batching_enabled else {}),
             "repository_root": repository_root,
             "enabled_agents": enabled_agents or [],
             "enabled_skills": enabled_skills or [],
         }, tenant_id)
         self.store.save_task_payload(task_id, diff)
+        self._save_review_snapshot(task_id, tenant_id, enabled_agents)
         return task_id
 
     def _create_deferred_task(
@@ -269,7 +333,9 @@ class ReviewService:
             "release_lane": assignment["lane"], "shadow": assignment["shadow"],
             **payload,
             "mode": RunMode.AGENTIC.value,
+            **({"review_engine": ENGINE} if self.settings.review_batching_enabled else {}),
         }, tenant_id)
+        self._save_review_snapshot(task_id, tenant_id)
         return task_id
 
     def create_review(
@@ -297,6 +363,8 @@ class ReviewService:
                 report = self._run_review(
                     task_id, repository, pull_request, diff, tenant_id
                 )
+            if report is None:
+                return {"task_id": task_id, "state": self.store.get(task_id, tenant_id)["state"]}
             metrics.inc("reviews_total")
             lane = (self.store.get(task_id, tenant_id).get("input") or {}).get(
                 "release_lane", "stable"
@@ -367,6 +435,8 @@ class ReviewService:
                     task_id, payload["repository"], payload.get("pull_request"), diff,
                     tenant_id,
                 )
+            if report is None:
+                return
             metrics.inc("reviews_total")
             lane = (task.get("input") or {}).get("release_lane", "stable")
             self.releases.observe(tenant_id, "llm-review", False, lane)

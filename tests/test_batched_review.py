@@ -1,0 +1,138 @@
+import json
+import os
+import tempfile
+import time
+import unittest
+from dataclasses import replace
+
+from agentic_fake import FakeAgenticClient, enable_agentic_service
+from evoagent.batch_review import BatchReview
+from evoagent.config import Settings
+from evoagent.llm import ModelResponseError
+from evoagent.report import to_markdown
+from evoagent.review_batches import parse_changes, plan_batches, token_bound
+from evoagent.service import ReviewService
+
+
+DIFF = "--- a/a.py\n+++ b/a.py\n@@ -5 +5 @@\n-old_value\n+new_value\n"
+
+
+class ReviewBatchTests(unittest.TestCase):
+    def test_large_lines_and_deletions_are_preserved(self):
+        old = "old_" * 1000
+        new = "ä中x" * 2000
+        diff = (f"--- a/previous name.txt\n+++ b/new name.txt\n@@ -10 +28 @@\n-{old}\n+{new}\n"
+                "--- a/removed.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-removed content\n"
+                "diff --git a/picture.png b/picture.png\nBinary files a/picture.png and b/picture.png differ\n")
+        batches, excluded = plan_batches(diff, 410)
+        changed = [item for batch in batches for item in parse_changes(batch["diff"])[0]]
+        self.assertTrue(all(token_bound(batch["diff"]) <= 410 for batch in batches))
+        self.assertEqual(old, "".join(item.text for item in changed if item.side == "-" and item.line == 10))
+        self.assertEqual(new, "".join(item.text for item in changed if item.side == "+" and item.line == 28))
+        self.assertEqual(["removed content"], [item.text for item in changed if item.old_path == "removed.txt"])
+        self.assertEqual([{"path": "picture.png", "kind": "binary"}], excluded)
+
+    def test_inconsistent_hunk_cannot_be_marked_covered(self):
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            plan_batches("--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n-old\n+new\n", 410)
+
+    def test_adaptive_split_preserves_original_long_line_offsets(self):
+        content = "0123456789" * 1000
+        batches, _ = plan_batches(f"--- a/a\n+++ b/a\n@@ -2,0 +3 @@\n+{content}\n", 800)
+        plan = {"batches": batches}
+        parent = batches[1]
+        original_offset = parent["ranges"][0]["offset"]
+        self.assertGreater(original_offset, 0)
+        last_id = max(batch["id"] for batch in batches)
+        self.assertTrue(BatchReview._split_batch(plan, 1))
+        children = [batch for batch in plan["batches"] if batch["id"] > last_id]
+        self.assertEqual(original_offset, children[0]["ranges"][0]["offset"])
+        self.assertEqual(parse_changes(parent["diff"])[0][0].text, "".join(
+            row.text for batch in children for row in parse_changes(batch["diff"])[0]
+        ))
+
+
+class BatchedServiceTests(unittest.TestCase):
+    def setUp(self):
+        handle, self.path = tempfile.mkstemp(suffix=".db")
+        os.close(handle)
+        self.settings = Settings(
+            host="127.0.0.1", port=8080, db_path=self.path, max_diff_bytes=100000,
+            max_steps=8, timeout_seconds=10, llm_base_url="", llm_api_key="", llm_model="",
+            github_webhook_secret="", github_token="", auto_post_review=False,
+        )
+
+    def tearDown(self):
+        if hasattr(self, "service"):
+            self.service.queue.close()
+        os.unlink(self.path)
+
+    def create_service(self, **options):
+        self.service = enable_agentic_service(ReviewService(replace(self.settings, **options)))
+        return self.service
+
+    def test_failed_review_exports_partial_ranges_and_reuses_completed_batches(self):
+        service = self.create_service()
+        calls = []
+        reject_second = True
+
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                task = json.loads(json.loads(user)["task"])
+                batch = task.get("change_overview", {}).get("batch_id")
+                calls.append((role, task.get("phase"), batch))
+                if reject_second and batch and batch != 1 and task.get("phase") == "delegate":
+                    raise ModelResponseError(self.provider, "invalid_model_json")
+                return super().complete_json(role, system, user, ledger, max_tokens=max_tokens)
+
+        service.chat_client = Client()
+        diff = "".join(
+            f"--- a/file{i}.txt\n+++ b/file{i}.txt\n@@ -1 +1 @@\n-old\n+{'abcde' * 400}\n"
+            for i in range(4)
+        )
+        with self.assertRaises(ModelResponseError):
+            service.create_review("org/repo", diff)
+        task_id = service.store.list_tasks(1)[0]["id"]
+        details = service.batch_review.details(service.store.get(task_id))
+        self.assertFalse(details["coverage"]["complete"])
+        partial = to_markdown(details["partial_report"])
+        self.assertIn("**Reviewed batch", partial)
+        self.assertIn("**Unreviewed batch", partial)
+        complete_ids = {batch["id"] for batch in details["coverage"]["batches"]
+                        if batch["status"] == "completed"}
+
+        before_resume = len(calls)
+        reject_second = False
+        service.resume_task(task_id)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            task = service.store.get(task_id)
+            if task["state"] == "SUCCESS":
+                break
+            time.sleep(.03)
+        self.assertEqual("SUCCESS", task["state"], task["error"])
+        self.assertFalse(complete_ids & {bid for _, _, bid in calls[before_resume:]})
+        self.assertTrue(task["report"]["execution"]["coverage"]["complete"])
+
+    def test_provider_input_limit_splits_and_reviews_full_diff(self):
+        service = self.create_service()
+        received = []
+
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                task = json.loads(json.loads(user)["task"])
+                if task.get("phase") == "delegate" and len(task["diff"]) > 1200:
+                    raise ModelResponseError(self.provider, "context_length_exceeded")
+                if role == "security":
+                    received.append(task["diff"])
+                return super().complete_json(role, system, user, ledger, max_tokens=max_tokens)
+
+        service.chat_client = Client()
+        old, new = "a" * 1300, "z" * 1300
+        diff = f"--- a/test.txt\n+++ b/test.txt\n@@ -7 +8 @@\n-{old}\n+{new}\n"
+        report = service.create_review("org/repo", diff)["report"]
+        rows = [row for batch in received for row in parse_changes(batch)[0]]
+        self.assertEqual(old, "".join(row.text for row in rows if row.side == "-" and row.line == 7))
+        self.assertEqual(new, "".join(row.text for row in rows if row.side == "+" and row.line == 8))
+        self.assertTrue(report["execution"]["coverage"]["complete"])
+        self.assertIn("old line 7", to_markdown(report))

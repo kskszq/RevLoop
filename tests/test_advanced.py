@@ -27,6 +27,8 @@ class AdvancedFeatureTests(unittest.TestCase):
         os.close(handle)
 
     def tearDown(self):
+        if hasattr(self, "queue"):
+            self.queue.close()
         os.unlink(self.path)
 
     def test_safe_fixer_changes_only_supported_rules(self):
@@ -38,7 +40,7 @@ class AdvancedFeatureTests(unittest.TestCase):
         ]
         result = SafeFixer().apply(content, findings, "app.py")
         self.assertIn("import os", result["content"])
-        self.assertIn('password = os.environ["PASSWORD"]', result["content"])
+        self.assertRegex(result["content"], r"""password = os\.environ\[(["'])PASSWORD\1\]""")
         self.assertIn("eval(user_input)", result["content"])
         self.assertNotIn("print(result)", result["content"])
         self.assertEqual({"SEC-HARDCODED-SECRET", "REL-DEBUG-PRINT"}, set(result["rules"]))
@@ -271,6 +273,7 @@ class AdvancedFeatureTests(unittest.TestCase):
 
     def test_async_multi_agent_review(self):
         service = enable_agentic_service(ReviewService(settings(self.path)))
+        self.queue = service.queue
         diff = "--- a/a.py\n+++ b/a.py\n@@ -1 +1,2 @@\n-old\n+eval(data)\n+# TODO finish validation\n"
         result = service.enqueue_review("org/repo", diff, 2)
         task = None

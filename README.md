@@ -1,4 +1,6 @@
-# EvoAgent PR Reviewer
+# RevLoop
+
+RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 
 - 审查统一 diff，输出结构化问题、修复建议和测试建议
 - GitHub `pull_request` webhook（`opened`、`reopened`、`synchronize`）
@@ -7,7 +9,7 @@
 - JSON API 与 Markdown 报告
 - webhook HMAC-SHA256 签名校验，以及可选的 GitHub PR 评论回写
 - Web 管理台、任务 Dashboard 与 Prometheus 指标
-- 普通任务采用固定单轮多 Agent 协作（Lead 2 次、双 Worker 各 1 次、Critic 1 次，共 5 次 LLM 调用）；高风险任务最多允许一轮 Worker 返工
+- 每批由 Lead、两类 Worker 和 Critic 协作审查，高风险批次最多允许一轮 Worker 返工
 - LLM unified patch、AST/CST、沙箱前后测试对比与仅 Draft PR 的修复闭环
 - PostgreSQL、Redis 生产模式
 - 失败案例回流、提示词评测、版本激活与回滚
@@ -20,6 +22,21 @@
 - 动态 Skill manifest 校验、签名校验和隔离进程沙箱
 - 自动修复后的编译/测试门禁、灰度发布与影子流量
 - OpenTelemetry Trace、Prometheus 指标和持久化告警
+
+## 大 Diff 分批审查
+
+新任务默认按文件、hunk 和变更行拆分统一 Diff。批次中保留增删原文与旧、新行号。单行超过批次大小时按字符切分，记录片段在原行中的偏移。模型请求超出可用输入空间时，运行时进一步拆分该批次。
+
+任务详情和 Markdown 报告列出已审、未审的变更范围，以及二进制文件和文件元信息。可用 `EVOAGENT_REVIEW_BATCHING_ENABLED=false` 为新任务切回旧审查路径。
+
+## 评测数据
+
+| 数据文件 | 样本数 | 用途 |
+| --- | ---: | --- |
+| [pr_diff_100.jsonl](evaluation_data/pr_diff_100.jsonl) | 100 | PR Diff 审查评测，包含 40 条带问题标注和 60 条无问题样本。 |
+| [prompt_evolution_130.jsonl](evaluation_data/prompt_evolution_130.jsonl) | 130 | Prompt 演进回放，包含 104 条验证集和 26 条留出集样本。 |
+
+两个数据集均为受控离线样本，带有预期问题标注，用于可复现评测。
 
 ## 快速开始
 

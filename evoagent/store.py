@@ -2,6 +2,8 @@ import hashlib
 import json
 import sqlite3
 import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -18,13 +20,22 @@ class TaskStore:
         self._lock = threading.Lock()
         self._init()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self):
         conn = sqlite3.connect(self.path, timeout=10)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init(self) -> None:
         with self._connect() as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS review_leases "
+                "(task_id TEXT PRIMARY KEY, owner TEXT NOT NULL, expires REAL NOT NULL)"
+            )
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS tasks (
                     id TEXT PRIMARY KEY,
@@ -323,6 +334,41 @@ class TaskStore:
                  json.dumps(payload), now, now, tenant_id),
             )
 
+    @contextmanager
+    def review_lock(self, task_id):
+        import uuid
+        owner = uuid.uuid4().hex
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            acquired = conn.execute(
+                "INSERT INTO review_leases VALUES (?,?,?) ON CONFLICT(task_id) DO UPDATE "
+                "SET owner=excluded.owner,expires=excluded.expires WHERE review_leases.expires<?",
+                (task_id, owner, now + 30, now),
+            ).rowcount
+        if not acquired:
+            yield False
+            return
+        stopped = threading.Event()
+
+        def heartbeat():
+            while not stopped.wait(5):
+                try:
+                    with self._lock, self._connect() as conn:
+                        conn.execute("UPDATE review_leases SET expires=? WHERE task_id=? AND owner=?",
+                                     (time.time() + 30, task_id, owner))
+                except sqlite3.OperationalError:
+                    continue
+
+        thread = threading.Thread(target=heartbeat, daemon=True)
+        thread.start()
+        try:
+            yield True
+        finally:
+            stopped.set()
+            thread.join()
+            with self._lock, self._connect() as conn:
+                conn.execute("DELETE FROM review_leases WHERE task_id=? AND owner=?", (task_id, owner))
+
     def transition(self, task_id: str, event: TraceEvent) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(
@@ -337,7 +383,7 @@ class TaskStore:
     def succeed(self, task_id: str, report: ReviewReport, event: TraceEvent) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(
-                "UPDATE tasks SET state = ?, report_json = ?, updated_at = ? WHERE id = ?",
+                "UPDATE tasks SET state = ?, report_json = ?, error = NULL, updated_at = ? WHERE id = ?",
                 (TaskState.SUCCESS.value, json.dumps(report.to_dict(), ensure_ascii=False), event.created_at, task_id),
             )
             conn.execute(

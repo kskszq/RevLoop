@@ -23,12 +23,13 @@ class FindingGate:
         self.minimum_confidence = minimum_confidence
 
     def apply(self, findings: Iterable[Finding], parsed: ParsedDiff) -> GateResult:
-        valid_locations = {(item.path, item.line): item.content for item in parsed.added_lines}
+        valid_locations = {("new", item.path, item.line): item.content for item in parsed.added_lines}
+        valid_locations.update({("old", item.path, item.line): item.content for item in parsed.removed_lines})
         accepted, rejected = [], []
         counters = {"format": 0, "evidence": 0, "confidence": 0, "release": 0}
         for finding in findings:
             reasons = []
-            location = (finding.path, finding.line)
+            location = (finding.line_side, finding.path, finding.line)
             if (
                 location not in valid_locations or not finding.rule_id.strip()
                 or not finding.title.strip() or not finding.explanation.strip()
@@ -72,7 +73,7 @@ class FindingGate:
             if reasons:
                 rejected.append({
                     "rule_id": finding.rule_id, "path": finding.path,
-                    "line": finding.line, "reasons": reasons,
+                    "line": finding.line, "line_side": finding.line_side, "reasons": reasons,
                 })
             else:
                 accepted.append(finding)
