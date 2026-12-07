@@ -25,6 +25,10 @@ RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 
 ## 更新记录
 
+### 2026-12-07
+
+- 新增基于仓库上下文的 Diff 批次排序。有可用的本地检出时，使用 Python AST 与可识别的导入关系决定哪些批次优先审查。缺少结构证据时按原始批次顺序处理，所有可审查文本批次均保留。[d4a4b5a](https://github.com/kskszq/RevLoop/commit/d4a4b5a2816e4f62207cb45bd52880a4d0118715)
+
 ### 2026-12-06
 
 - 新增大 Diff 分批审查。按文件、hunk 和变更行拆分，保留增删原文与新旧行号。模型输入超出限制时会进一步拆分，任务详情和 Markdown 报告会列出已审和未审的范围。[846667d](https://github.com/kskszq/RevLoop/commit/846667d5d784ea1d0bd34e03cdf4238a30ea6743)
@@ -35,6 +39,8 @@ RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 ## 大 Diff 分批审查
 
 新任务默认按文件、hunk 和变更行拆分统一 Diff。批次中保留增删原文与旧、新行号。单行超过批次大小时按字符切分，记录片段在原行中的偏移。模型请求超出可用输入空间时，运行时进一步拆分该批次。
+
+分批引擎保留所有可审查文本批次。提供本地 `repository_root` 时，系统根据变更行中的 Python 导入、函数和类定义，以及仓库内可识别的导入方调整批次优先级。同分批次按原始顺序处理。缺少本地仓库或可用结构证据时，沿用原始顺序。
 
 任务详情和 Markdown 报告列出已审、未审的变更范围，以及二进制文件和文件元信息。可用 `EVOAGENT_REVIEW_BATCHING_ENABLED=false` 为新任务切回旧审查路径。
 
