@@ -274,6 +274,8 @@ Invoke-RestMethod https://<公网域名>/health
 
 ## 架构
 
+![RevLoop 系统架构图](docs/evoagent-architecture.png)
+
 ```text
 HTTP / GitHub Webhook
         │
