@@ -295,6 +295,10 @@ HTTP / GitHub Webhook
               └── Gates：格式、证据、置信度和发布门禁
 ```
 
+### 审查任务流程
+
+![RevLoop 审查任务流程图](docs/evoagent-workflow.png)
+
 ## Skills 的定位与编写方式
 
 `skills/` 下的目录是 Agent Skill 包，不是工具连接器目录。它们目前以审查领域为中心，是因为本项目的产品目标是代码审查；Skill 的职责是把某个领域的判断标准、调查步骤和输出约束注入模型，而不是自己执行 SQL、调用 GitHub 或创建网络连接。
