@@ -1,6 +1,7 @@
 """Lossless text coverage and deterministic packing for a unified diff."""
 
 import ast
+import os
 import re
 import shlex
 from dataclasses import dataclass
@@ -118,7 +119,7 @@ def _render(rows):
     ]) + "\n"
 
 
-def plan_batches(diff, limit):
+def plan_batches(diff, limit, repository_root=""):
     from dataclasses import replace
     from itertools import groupby
 
@@ -185,6 +186,8 @@ def plan_batches(diff, limit):
         if part:
             pack(part)
     flush()
+    if repository_root:
+        _prioritize(batches, repository_root)
     return batches, metadata
 
 
@@ -198,4 +201,57 @@ def parse_batch(diff):
         [ChangedLine(row.path, row.line, row.text) for row in rows if row.side == "+"],
         [ChangedLine(row.old_path, row.line, row.text) for row in rows if row.side == "-"],
     )
+
+
+def _prioritize(batches, root):
+    """Use resolved Python syntax and imports as bounded repository context."""
+    from collections import defaultdict
+    from pathlib import Path
+    from .repository_tools import RepositoryToolSuite
+
+    suite = RepositoryToolSuite(root, "", None, None)
+    if not suite.repository_available:
+        return
+    trees, importers = {}, defaultdict(set)
+    changed = list(dict.fromkeys(path for batch in batches for path in batch["files"]))
+    for path in dict.fromkeys([*changed, *list(suite._files())[:150]]):
+        if not path.endswith(".py"):
+            continue
+        try:
+            file = Path(suite._safe_path(path))
+            if file.stat().st_size > 262144:
+                continue
+            tree = ast.parse(file.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeError, ValueError, PermissionError):
+            continue
+        trees[path] = tree
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                importers[node.module].add(path)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    importers[alias.name].add(path)
+    for batch in batches:
+        ranges = defaultdict(list)
+        for item in batch["ranges"]:
+            if item["side"] == "new":
+                ranges[item["path"]].append((item["start"], item["end"]))
+        signals = []
+        for path, spans in ranges.items():
+            if path not in trees:
+                continue
+            for node in ast.walk(trees[path]):
+                if not isinstance(node, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                if not any(start <= node.lineno <= end for start, end in spans):
+                    continue
+                module = path[:-3].replace(os.sep, "/").replace("/", ".").removesuffix(".__init__")
+                signals.append({"path": path, "line": node.lineno, "kind": type(node).__name__,
+                                "importers": sorted(importers[module] - {path})[:8]})
+                if len(signals) >= 12:
+                    break
+            if len(signals) >= 12:
+                break
+        batch["structural_signals"] = signals
+    batches.sort(key=lambda batch: (-sum(1 + len(item["importers"]) for item in batch["structural_signals"]), batch["id"]))
 

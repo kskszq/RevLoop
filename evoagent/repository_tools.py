@@ -43,7 +43,7 @@ class RepositoryToolSuite:
         ledger: Optional[ExecutionLedger] = None,
         test_command: str = "",
     ):
-        candidate = os.path.abspath(root) if root else ""
+        candidate = os.path.realpath(root) if root else ""
         self.root = candidate if candidate and os.path.isdir(candidate) else ""
         self.diff = diff
         self.parsed = parsed
@@ -58,8 +58,8 @@ class RepositoryToolSuite:
         if not self.root:
             raise ValueError("repository checkout is unavailable for this review")
         relative = str(relative).replace("\\", "/").lstrip("/")
-        target = os.path.abspath(os.path.join(self.root, relative))
-        if target != self.root and not target.startswith(self.root + os.sep):
+        target = os.path.realpath(os.path.join(self.root, relative))
+        if os.path.normcase(os.path.commonpath([self.root, target])) != os.path.normcase(self.root):
             raise ValueError("path escapes repository root")
         return target
 

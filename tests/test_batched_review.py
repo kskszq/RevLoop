@@ -4,6 +4,7 @@ import tempfile
 import time
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 from agentic_fake import FakeAgenticClient, enable_agentic_service
 from evoagent.batch_review import BatchReview
@@ -52,6 +53,45 @@ class ReviewBatchTests(unittest.TestCase):
         ))
 
 
+    def test_repository_signals_reorder_batches_without_dropping_changes(self):
+        parts = [
+            "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n",
+            "--- a/base.py\n+++ b/base.py\n@@ -1 +1 @@\n-def old():\n+def updated():\n",
+            "--- a/shared.py\n+++ b/shared.py\n@@ -1 +1 @@\n-def old():\n+def updated():\n",
+        ]
+        diff = "".join(parts)
+        limit = max(token_bound(part) for part in parts) + 8
+        baseline, metadata = plan_batches(diff, limit)
+        self.assertEqual([1, 2, 3], [batch["id"] for batch in baseline])
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("base.py", "shared.py"):
+                (Path(root) / name).write_text("def updated():\n    pass\n", encoding="utf-8")
+            fallback, _ = plan_batches(diff, limit, str(Path(root) / "missing"))
+            (Path(root) / "consumer.py").write_text("from shared import updated\n", encoding="utf-8")
+            ranked, ranked_metadata = plan_batches(diff, limit, root)
+
+        self.assertEqual(baseline, fallback)
+        self.assertEqual([3, 2, 1], [batch["id"] for batch in ranked])
+        self.assertEqual(["consumer.py"], ranked[0]["structural_signals"][0]["importers"])
+        self.assertEqual([], ranked[-1]["structural_signals"])
+        self.assertEqual(metadata, ranked_metadata)
+        self.assertEqual(baseline, [
+            {key: value for key, value in batch.items() if key != "structural_signals"}
+            for batch in sorted(ranked, key=lambda batch: batch["id"])
+        ])
+
+    def test_available_repository_with_no_evidence_keeps_batch_order(self):
+        diff = "".join(
+            f"--- a/{name}.py\n+++ b/{name}.py\n@@ -1 +1 @@\n-old\n+new\n"
+            for name in ("first", "second")
+        )
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "first.py").write_text("def invalid(\n", encoding="utf-8")
+            batches, _ = plan_batches(diff, 80, root)
+        self.assertEqual([1, 2], [batch["id"] for batch in batches])
+        self.assertEqual([[], []], [batch["structural_signals"] for batch in batches])
+
+
 class BatchedServiceTests(unittest.TestCase):
     def setUp(self):
         handle, self.path = tempfile.mkstemp(suffix=".db")
@@ -70,6 +110,28 @@ class BatchedServiceTests(unittest.TestCase):
     def create_service(self, **options):
         self.service = enable_agentic_service(ReviewService(replace(self.settings, **options)))
         return self.service
+
+    def test_service_passes_repository_signals_into_agent_context(self):
+        service = self.create_service()
+        observed = []
+
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                task = json.loads(json.loads(user)["task"])
+                if role == "lead" and task.get("phase") == "delegate":
+                    observed.extend(task.get("change_overview", {}).get("structural_signals", []))
+                return super().complete_json(role, system, user, ledger, max_tokens=max_tokens)
+
+        service.chat_client = Client()
+        diff = "--- a/shared.py\n+++ b/shared.py\n@@ -1 +1 @@\n-def old():\n+def updated():\n"
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "shared.py").write_text("def updated():\n    pass\n", encoding="utf-8")
+            (Path(root) / "consumer.py").write_text("from shared import updated\n", encoding="utf-8")
+            report = service.create_review("org/repo", diff, repository_root=root)["report"]
+
+        self.assertTrue(report["execution"]["coverage"]["complete"])
+        self.assertEqual([{"path": "shared.py", "line": 1, "kind": "FunctionDef",
+                           "importers": ["consumer.py"]}], observed)
 
     def test_failed_review_exports_partial_ranges_and_reuses_completed_batches(self):
         service = self.create_service()

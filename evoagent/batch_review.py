@@ -92,7 +92,7 @@ class BatchClient:
     def _fit_auxiliary(prompt, user, capacity):
         managed = json.loads(user)
         task = json.loads(managed["task"])
-        for key in (None, "working_memory", "recalled_memory", "change_overview", "worker_results"):
+        for key in (None, "working_memory", "recalled_memory", "structural_signals", "change_overview", "worker_results"):
             if key and (key != "worker_results" or "candidate_findings" in task):
                 task.pop(key, None)
             managed["task"] = json.dumps(task, ensure_ascii=False)
@@ -148,7 +148,9 @@ class BatchReview:
                 raise ReviewConflict("The stored Diff no longer matches the task fingerprint")
             if not plan:
                 self.store.transition(task_id, self._event(task, TaskState.PLANNING, "Planning Diff batches"))
-                batches, metadata = plan_batches(diff, snapshot["batch_tokens"])
+                batches, metadata = plan_batches(
+                    diff, snapshot["batch_tokens"], task["input"].get("repository_root", ""),
+                )
                 plan = {"batches": batches, "metadata": metadata}
                 self._save(task_id, PLAN, plan)
             self.store.transition(task_id, self._event(task, TaskState.EXECUTING, "Reviewing planned batches"))
@@ -168,6 +170,8 @@ class BatchReview:
                     ledger = ExecutionLedger("agentic", reviewer.input_cost_per_million, reviewer.output_cost_per_million)
                     response = reviewer._run_lead("overview", {
                         "inventory": overview,
+                        "structural_signals": [item for batch in plan["batches"][:10]
+                                               for item in batch.get("structural_signals", [])[:2]],
                         "instruction": (
                             'Return {"action":"final","review_focus":["..."]}. From the inventory, identify '
                             'cross-file checks to consider while reviewing batches. State uncertainty when context is missing. '
@@ -190,7 +194,8 @@ class BatchReview:
                 self._save(task_id, "review-v2-current", {"id": current, "status": "running"})
                 scope = BatchStore(self.store, task, current, saved)
                 reviewer = self.reviewer_factory(scope, snapshot)
-                configure_client(reviewer, {**overview, "batch_id": current})
+                configure_client(reviewer, {**overview, "batch_id": current,
+                                            "structural_signals": batch.get("structural_signals", [])})
                 batch_key = f"{task_id}:{current}"
                 parsed = parse_batch(batch["diff"])
                 try:
@@ -255,6 +260,10 @@ class BatchReview:
         for child in children:
             child["id"] = next_id
             next_id += 1
+            child["structural_signals"] = [signal for signal in batch.get("structural_signals", [])
+                                           if any(span["path"] == signal["path"] and span["side"] == "new"
+                                                  and span["start"] <= signal["line"] <= span["end"]
+                                                  for span in child["ranges"])]
             for span in child["ranges"]:
                 original = next((item for item in batch["ranges"] if (
                     (item["path"], item["side"]) == (span["path"], span["side"])
