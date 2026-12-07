@@ -2,6 +2,16 @@
 
 RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 
+## 架构
+
+<a href="./docs/evoagent-architecture.png"><img src="./docs/evoagent-architecture.png" alt="RevLoop 系统架构图" width="100%"></a>
+
+### 审查任务流程
+
+<a href="./docs/evoagent-workflow.png"><img src="./docs/evoagent-workflow.png" alt="RevLoop 审查任务流程图" width="100%"></a>
+
+## 功能概览
+
 - 审查统一 diff，输出结构化问题、修复建议和测试建议
 - GitHub `pull_request` webhook（`opened`、`reopened`、`synchronize`）
 - `agentic` 运行模式：Lead、Security、Correctness/Reliability、Critic 多 Agent 协作
@@ -272,9 +282,7 @@ Invoke-RestMethod https://<公网域名>/health
 
 `POST /v1/reviews` 的 `diff` 最大默认 1 MiB；单任务默认最多 8 步、120 秒。可通过环境变量调整，详见 `.env.example`。
 
-## 架构
-
-![RevLoop 系统架构图](docs/evoagent-architecture.png)
+## 核心模块关系
 
 ```text
 HTTP / GitHub Webhook
@@ -294,10 +302,6 @@ HTTP / GitHub Webhook
               ├── Critic Worker：一次性盲审、反例与证据挑战
               └── Gates：格式、证据、置信度和发布门禁
 ```
-
-### 审查任务流程
-
-![RevLoop 审查任务流程图](docs/evoagent-workflow.png)
 
 ## Skills 的定位与编写方式
 
