@@ -35,6 +35,11 @@ RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 
 ## 更新记录
 
+### 2026-12-08
+
+- 新增审查任务 Token 预算。模型调用前检查上下文窗口、角色额度和任务剩余额度。任务额度不足时进入 `PAUSED_BUDGET`，追加 Token 后复用已完成批次和检查点。
+- 审查任务详情区分空响应、无效 JSON、无效 action 和输出截断等错误。[44e48fd](https://github.com/kskszq/RevLoop/commit/44e48fd7ad64aafc911af14d6297fa8d9b696267)
+
 ### 2026-12-07
 
 - 新增基于仓库上下文的 Diff 批次排序。有可用的本地检出时，使用 Python AST 与可识别的导入关系决定哪些批次优先审查。缺少结构证据时按原始批次顺序处理，所有可审查文本批次均保留。[d4a4b5a](https://github.com/kskszq/RevLoop/commit/d4a4b5a2816e4f62207cb45bd52880a4d0118715)
@@ -53,6 +58,12 @@ RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 分批引擎保留所有可审查文本批次。提供本地 `repository_root` 时，系统根据变更行中的 Python 导入、函数和类定义，以及仓库内可识别的导入方调整批次优先级。同分批次按原始顺序处理。缺少本地仓库或可用结构证据时，沿用原始顺序。
 
 任务详情和 Markdown 报告列出已审、未审的变更范围，以及二进制文件和文件元信息。可用 `EVOAGENT_REVIEW_BATCHING_ENABLED=false` 为新任务切回旧审查路径。
+
+### Token 预算与断点续跑
+
+分批审查的初始任务额度默认是 64,000 Token，可通过 `EVOAGENT_REVIEW_TASK_TOKEN_BUDGET` 调整。每次调用前预留输入与输出额度，有供应商用量时按实际用量结算。
+
+任务进入 `PAUSED_BUDGET` 后，可在 Web 任务详情追加额度，也可调用 `POST /v1/tasks/{id}/resume`，提交 `{"additional_tokens": 20000}`。续跑复用已完成批次和已保存的审查检查点，任务详情和部分报告仍可查看覆盖进度。
 
 ## 评测数据
 
@@ -258,7 +269,7 @@ Invoke-RestMethod https://<公网域名>/health
 | `POST` | `/v1/tasks/{id}/fix` | 创建自动修复分支和提交 |
 | `POST` | `/v1/tasks/{id}/feedback` | 回流误报、漏报或坏修复 |
 | `POST` | `/v1/tasks/{id}/cancel` | 请求取消任务 |
-| `POST` | `/v1/tasks/{id}/resume` | 从最近 checkpoint 续跑任务 |
+| `POST` | `/v1/tasks/{id}/resume` | 从检查点续跑，预算暂停的任务需传入 `additional_tokens` |
 | `POST` | `/webhooks/github` | 接收 GitHub PR webhook |
 | `POST` | `/v1/skills/reload` | 动态重新加载 Skill |
 | `POST` | `/v1/evolution/auto` | 从失败案例生成并评测提示词版本 |
