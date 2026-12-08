@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from threading import Lock
 from types import SimpleNamespace
 
 from .harness import ReviewHarness
@@ -16,7 +17,12 @@ from .telemetry import ExecutionLedger
 ENGINE = "batched-v1"
 SNAPSHOT = "review-v2-snapshot"
 PLAN = "review-v2-plan"
+METER = "review-v2-meter"
 RESULT = "review-v2-result-"
+
+
+class TaskBudgetPaused(RuntimeBudgetExceeded):
+    pass
 
 
 class BatchInputTooLarge(RuntimeBudgetExceeded):
@@ -54,39 +60,89 @@ class BatchStore:
         self.checkpoints[name] = {"state": state, "status": status}
 
 
-class BatchClient:
+class MeteredClient:
     lossless = True
 
-    def __init__(self, client, context, overview, cancelled):
+    def __init__(self, client, context, overview, meter, limit, persist, cancelled):
         self.client = client
         self.context = context
         self.overview = overview
+        self.meter = meter
+        self.limit = limit
+        self.persist = persist
         self.cancelled = cancelled
+        self.lock = Lock()
 
     def complete_role(self, role, system, user, ledger, output_cap, role_remaining, allow_tools):
-        if self.cancelled():
-            raise RuntimeCancelled("Review cancelled")
-        capacity = min(role_remaining, self.context.context_window_tokens - 64)
-        user, estimated = self._fit_auxiliary(
-            system, user, min(capacity, self.context.input_token_budget + 256),
-        )
-        if estimated > self.context.input_token_budget or estimated + 128 > capacity:
-            raise BatchInputTooLarge(f"{role} request exceeds its configured input/role budget")
-        result = self.client.complete_json(
-            role, system, user, ledger, max_tokens=min(output_cap, capacity - estimated),
-        )
-        action = str(result.get("action", "")).strip().lower() if isinstance(result, dict) else ""
-        if action not in ({"tool", "final"} if allow_tools else {"final"}):
-            raise ModelResponseError(role, "invalid_action")
-        if action == "final":
-            phase = json.loads(json.loads(user)["task"]).get("phase")
-            required = {
-                "delegate": "delegations", "assess-workers": "revision_requests",
-                "finalize": "accepted_finding_indices", "overview": "review_focus",
-            }.get(phase) if role == "lead" else ("decisions" if role == "critic" else "findings")
-            if required and not isinstance(result.get(required), list):
-                raise ModelResponseError(role, "invalid_action_payload")
-        return result
+        with self.lock:
+            correction = ""
+            before = 0
+            error = None
+            for attempt in range(2):
+                if self.cancelled():
+                    raise RuntimeCancelled("Review cancelled")
+                # Account for both messages, framing and their final JSON escaping.
+                prompt = system + correction
+                spendable = self.limit - self.meter["charged_tokens"]
+                capacity = min(role_remaining - before, self.context.context_window_tokens - 64)
+                user, estimated = self._fit_auxiliary(
+                    prompt, user, min(capacity, spendable, self.context.input_token_budget + 256),
+                )
+                if estimated > self.context.input_token_budget or estimated + 128 > capacity:
+                    if error is not None:
+                        raise error
+                    raise BatchInputTooLarge(f"{role} request exceeds its configured input/role budget")
+                if estimated + 128 > spendable:
+                    if error is not None:
+                        # Preserve the retryable protocol error and let the runner pause.
+                        raise TaskBudgetPaused(f"Additional tokens required to retry {role}") from error
+                    raise TaskBudgetPaused(f"Additional tokens required before calling {role}")
+                output = min(output_cap, capacity - estimated, spendable - estimated)
+                if attempt == 0 and output >= 256:
+                    output = min(output, max(256, output_cap // 2))
+                reserved = estimated + output
+                self.meter["charged_tokens"] += reserved
+                self.meter["reserved_tokens"] = reserved
+                self.persist(self.meter)
+                start_calls = len(ledger.model_calls)
+                action = None
+                error = None
+                try:
+                    action = self.client.complete_json(role, prompt, user, ledger, max_tokens=output)
+                    kind = str(action.get("action", "")).strip().lower() if isinstance(action, dict) else ""
+                    if kind not in ({"tool", "final"} if allow_tools else {"final"}):
+                        raise ModelResponseError(role, "invalid_action")
+                    if kind == "tool" and not isinstance(action.get("tool"), str):
+                        raise ModelResponseError(role, "invalid_tool_action")
+                    if kind == "final":
+                        phase = json.loads(json.loads(user)["task"]).get("phase")
+                        required = {
+                            "delegate": "delegations", "assess-workers": "revision_requests",
+                            "finalize": "accepted_finding_indices", "overview": "review_focus",
+                        }.get(phase)
+                        if role != "lead":
+                            required = "decisions" if role == "critic" else "findings"
+                        if required and not isinstance(action.get(required), list):
+                            raise ModelResponseError(role, "invalid_action_payload")
+                except ModelResponseError as exc:
+                    error = exc
+                finally:
+                    calls = ledger.model_calls[start_calls:]
+                    actual = sum(call.input_tokens + call.output_tokens for call in calls)
+                    charged = actual or reserved
+                    self.meter["charged_tokens"] += charged - reserved
+                    self.meter["reported_tokens"] += actual
+                    self.meter["reserved_tokens"] = 0
+                    self.meter["calls"] += 1
+                    self.persist(self.meter)
+                    before += charged
+                if error is None:
+                    return action
+                if error.code == "context_length_exceeded":
+                    raise error
+                ledger.trace(role, "model_response_rejected", code=error.code, attempt=attempt + 1)
+                correction = "\nReturn the required complete JSON object with the action and its phase-specific fields."
+            raise error
 
     @staticmethod
     def _fit_auxiliary(prompt, user, capacity):
@@ -110,9 +166,10 @@ class BatchClient:
 
 
 class BatchReview:
-    def __init__(self, store, reviewer_factory):
+    def __init__(self, store, reviewer_factory, budget):
         self.store = store
         self.reviewer_factory = reviewer_factory
+        self.budget = budget
 
     def _save(self, task_id, name, value):
         self.store.save_checkpoint(task_id, name, value)
@@ -128,13 +185,23 @@ class BatchReview:
         saved = self.store.load_checkpoints(task_id)
         snapshot = checkpoint(saved, SNAPSHOT)
         plan = checkpoint(saved, PLAN)
+        meter = checkpoint(saved, METER) or {
+            "charged_tokens": 0, "reported_tokens": 0, "reserved_tokens": 0, "calls": 0,
+        }
+        if meter["reserved_tokens"]:
+            # An interrupted provider request may have been billed before the worker died.
+            meter["reserved_tokens"] = 0
+            meter["calls"] += 1
+            self._save(task_id, METER, meter)
         done = self._completed(saved)
         current = None
         reviewer = None
+        budget = self._task_budget(task, snapshot)
 
         def configure_client(reviewer, overview):
-            reviewer.client = BatchClient(
-                reviewer.client, reviewer.context_manager, overview,
+            reviewer.client = MeteredClient(
+                reviewer.client, reviewer.context_manager, overview, meter, budget,
+                lambda value: self._save(task_id, METER, value),
                 lambda: self.store.is_cancelled(task_id),
             )
 
@@ -222,13 +289,22 @@ class BatchReview:
                 raise RuntimeCancelled("Review cancelled")
             self.store.transition(task_id, self._event(task, TaskState.REVIEWING, "Merging completed batches"))
             guide = checkpoint(self.store.load_checkpoints(task_id), "review-v2-overview")
-            report = self.build_report(task, done, plan, guide=guide)
+            report = self.build_report(task, done, plan, guide=guide, meter=meter)
             self.store.succeed(task_id, report, self._event(task, TaskState.SUCCESS, "Review completed"))
             if done and reviewer is not None:
                 reviewer._persist_task_memory(task_id, task["tenant_id"], task["repository"], report.findings,
                                               SimpleNamespace(accepted=report.findings, rejected=[], checks={}),
                                               report.files_reviewed, report.collaboration)
             return report
+        except TaskBudgetPaused as exc:
+            if self.store.is_cancelled(task_id):
+                self.store.cancel(task_id, self._event(task, TaskState.CANCELLED, "Review cancelled"))
+                return None
+            self._save(task_id, "review-v2-current", {"id": current, "status": "paused", "error_code": getattr(exc.__cause__, "code", None)})
+            self.store.transition(task_id, self._event(task, TaskState.PAUSED_BUDGET, str(exc)))
+            if self.store.is_cancelled(task_id):
+                self.store.cancel(task_id, self._event(task, TaskState.CANCELLED, "Review cancelled"))
+            return None
         except RuntimeCancelled as exc:
             self._save(task_id, "review-v2-current", {"id": current, "status": "cancelled"})
             self.store.cancel(task_id, self._event(task, TaskState.CANCELLED, str(exc)))
@@ -297,7 +373,7 @@ class BatchReview:
                 "total": len(batches), "batches": batches, "metadata": plan.get("metadata", [])}
 
     @staticmethod
-    def build_report(task, done, plan, guide=None):
+    def build_report(task, done, plan, guide=None, meter=None):
         from .agentic_core import AgenticReviewer
 
         summaries = [done[bid]["summary"] for bid in sorted(done)]
@@ -320,6 +396,8 @@ class BatchReview:
         for key in ("model_call_log", "tool_call_log"):
             execution[key] = [row for item in runs for row in item.get("execution", {}).get(key, [])]
         execution["coverage"] = coverage
+        if meter is not None:
+            execution["budget"] = dict(meter)
         collaboration = dict(first.get("collaboration") or {})
         if guide:
             collaboration["lead_focus"] = guide["review_focus"]
@@ -332,18 +410,29 @@ class BatchReview:
                             findings, files, "agentic-reviewer", collaboration,
                             first.get("run_mode") or {}, first.get("components") or [], execution)
 
-    def details(self, task):
+    def _task_budget(self, task, snapshot):
+        return snapshot.get("task_budget", self.budget) + int(task["input"].get("additional_budget_tokens", 0))
+
+    def details(self, task, may_review=True):
         if task["input"].get("review_engine") != ENGINE:
             return task
         saved = self.store.load_checkpoints(task["id"])
         plan = checkpoint(saved, PLAN)
         done = self._completed(saved)
         current = checkpoint(saved, "review-v2-current")
-        details = {**task, "coverage": self.coverage(done, plan, current)}
+        meter = checkpoint(saved, METER)
+        details = {
+            **task,
+            "coverage": self.coverage(done, plan, current),
+            "budget": {"limit": self._task_budget(task, checkpoint(saved, SNAPSHOT)), **meter},
+            "error_code": current.get("error_code"),
+            "actions": {"resume": may_review and task["state"] in {"FAILED", "PAUSED_BUDGET"}
+                        and not task["cancel_requested"]},
+        }
         if plan and not task.get("report"):
             partial = self.build_report(
                 task, done, plan,
-                checkpoint(saved, "review-v2-overview"),
+                checkpoint(saved, "review-v2-overview"), meter=meter,
             ).to_dict()
             partial["execution"]["coverage"] = details["coverage"]
             details["partial_report"] = partial

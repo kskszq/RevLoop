@@ -5,11 +5,12 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from agentic_fake import FakeAgenticClient, enable_agentic_service
 from evoagent.batch_review import BatchReview
 from evoagent.config import Settings
-from evoagent.llm import ModelResponseError
+from evoagent.llm import JsonChatClient, ModelResponseError
 from evoagent.report import to_markdown
 from evoagent.review_batches import parse_changes, plan_batches, token_bound
 from evoagent.service import ReviewService
@@ -90,6 +91,20 @@ class ReviewBatchTests(unittest.TestCase):
             batches, _ = plan_batches(diff, 80, root)
         self.assertEqual([1, 2], [batch["id"] for batch in batches])
         self.assertEqual([[], []], [batch["structural_signals"] for batch in batches])
+
+    def test_model_response_failures_keep_distinct_codes(self):
+        client = JsonChatClient("https://example.invalid", "test", "test")
+        for raw, code in (
+            (b"", "empty_http_response"),
+            (b'{"choices":[{"message":{"content":""}}]}', "empty_model_content"),
+            (b'{"choices":[{"message":{"content":"{"}}]}', "invalid_model_json"),
+            (b'{"choices":[{"finish_reason":"length","message":{"content":"{"}}]}', "output_truncated"),
+        ):
+            with self.subTest(code=code), patch("evoagent.llm.urllib.request.urlopen") as request:
+                request.return_value.__enter__.return_value.read.return_value = raw
+                with self.assertRaises(ModelResponseError) as raised:
+                    client.complete_json("lead", "system", "user")
+                self.assertEqual(code, raised.exception.code)
 
 
 class BatchedServiceTests(unittest.TestCase):
@@ -175,6 +190,73 @@ class BatchedServiceTests(unittest.TestCase):
         self.assertEqual("SUCCESS", task["state"], task["error"])
         self.assertFalse(complete_ids & {bid for _, _, bid in calls[before_resume:]})
         self.assertTrue(task["report"]["execution"]["coverage"]["complete"])
+
+    def test_budget_pause_resumes_without_repeating_completed_batches(self):
+        service = self.create_service(review_task_token_budget=6200)
+        calls = []
+
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                task = json.loads(json.loads(user)["task"])
+                calls.append((task.get("phase"), task.get("change_overview", {}).get("batch_id")))
+                ledger.record_model(role, self.provider, self.model, {"input_tokens": 250, "output_tokens": 50}, 1)
+                return super().complete_json(role, system, user, None, max_tokens=max_tokens)
+
+        service.chat_client = Client()
+        diff = "".join(
+            f"--- a/file{i}.txt\n+++ b/file{i}.txt\n@@ -1 +1 @@\n-old\n+{'abcde' * 600}\n"
+            for i in range(12)
+        )
+        result = service.create_review("org/repo", diff)
+        task_id = result["task_id"]
+        self.assertEqual("PAUSED_BUDGET", result["state"])
+        paused = service.batch_review.details(service.store.get(task_id))
+        completed = {b["id"] for b in paused["coverage"]["batches"] if b["status"] == "completed"}
+        self.assertTrue(completed)
+        self.assertFalse(paused["partial_report"]["execution"]["coverage"]["complete"])
+        self.assertLessEqual(paused["budget"]["charged_tokens"], paused["budget"]["limit"])
+        with self.assertRaisesRegex(ValueError, "additional_tokens is required"):
+            service.resume_task(task_id)
+        with patch.object(service.queue, "submit", side_effect=RuntimeError("queue unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "queue unavailable"):
+                service.resume_task(task_id, additional_tokens=40000)
+        restored = service.batch_review.details(service.store.get(task_id))
+        self.assertEqual("PAUSED_BUDGET", restored["state"])
+        self.assertEqual(6200, restored["budget"]["limit"])
+
+        before_resume = len(calls)
+        service.resume_task(task_id, additional_tokens=40000)
+        deadline = time.monotonic() + 10
+        task = service.store.get(task_id)
+        while task["state"] not in {"FAILED", "SUCCESS"} and time.monotonic() < deadline:
+            time.sleep(.03)
+            task = service.store.get(task_id)
+        self.assertEqual("SUCCESS", task["state"], task["error"])
+        self.assertTrue(task["report"]["execution"]["coverage"]["complete"])
+        self.assertFalse(completed & {bid for _, bid in calls[before_resume:]})
+        self.assertFalse(any(phase == "overview" for phase, _ in calls[before_resume:]))
+
+    def test_invalid_action_is_retried_once_and_exposed_on_failure(self):
+        service = self.create_service()
+        requests = []
+
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                task = json.loads(json.loads(user)["task"])
+                if task.get("phase") == "delegate":
+                    requests.append(system)
+                    ledger.record_model(role, self.provider, self.model, {"input_tokens": 80, "output_tokens": 10}, 1)
+                    return {"action": "unsupported"}
+                return super().complete_json(role, system, user, ledger, max_tokens=max_tokens)
+
+        service.chat_client = Client()
+        with self.assertRaises(ModelResponseError) as raised:
+            service.create_review("org/repo", DIFF)
+        self.assertEqual("invalid_action", raised.exception.code)
+        self.assertEqual(2, len(requests))
+        self.assertIn("required complete JSON object", requests[1])
+        task = service.store.get(service.store.list_tasks(1)[0]["id"])
+        self.assertEqual("invalid_action", service.batch_review.details(task)["error_code"])
 
     def test_provider_input_limit_splits_and_reviews_full_diff(self):
         service = self.create_service()

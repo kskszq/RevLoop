@@ -131,6 +131,7 @@ class Settings:
     continuous_eval_seconds: int = 0
     # 角色循环预算与上下文预算分别约束累计调用量和单次输入大小。
     agent_token_budget: int = 8000
+    review_task_token_budget: int = 64000
     review_batching_enabled: bool = True
     agent_time_budget_seconds: int = 60
     agent_context_window_tokens: int = 32768
@@ -304,6 +305,7 @@ class Settings:
                 "EVOAGENT_CONTINUOUS_EVAL_SECONDS", 0
             ),
             agent_token_budget=_int("EVOAGENT_AGENT_TOKEN_BUDGET", 8000),
+            review_task_token_budget=_int("EVOAGENT_REVIEW_TASK_TOKEN_BUDGET", 64000),
             review_batching_enabled=_bool("EVOAGENT_REVIEW_BATCHING_ENABLED", True),
             agent_time_budget_seconds=_int("EVOAGENT_AGENT_TIME_BUDGET_SECONDS", 60),
             agent_context_window_tokens=_int(

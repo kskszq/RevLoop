@@ -77,7 +77,7 @@ class ReviewService:
             ) if self.llm_config else None
         )
         self.reviewer = self._build_agentic_reviewer()
-        self.batch_review = BatchReview(self.store, self._batch_reviewer)
+        self.batch_review = BatchReview(self.store, self._batch_reviewer, settings.review_task_token_budget)
         self.harness = ReviewHarness(
             self.store, self.reviewer, settings.max_steps, settings.timeout_seconds,
             observability=self.observability,
@@ -197,7 +197,7 @@ class ReviewService:
                 task = self.store.get(task_id, tenant_id)
                 if task["state"] == "SUCCESS" and task["report"]:
                     return self.harness._report_from_dict(task["report"])
-                if task["state"] == "CANCELLED":
+                if task["state"] in {"CANCELLED", "PAUSED_BUDGET"}:
                     return None
                 return self.batch_review.run(task, diff)
         return self.harness.run(task_id, repository, pull_request, diff, tenant_id)
@@ -239,6 +239,7 @@ class ReviewService:
             "prompt_version": active["version"] if active else None,
             "structured": reviewer.structured_config, "roles": sorted(selected_roles),
             "role_budget": reviewer.default_token_budget,
+            "task_budget": self.settings.review_task_token_budget,
             "context": {key: getattr(context, key) for key in (
                 "context_window_tokens", "input_token_budget", "diff_token_budget", "observation_token_budget",
                 "recent_observations", "map_chunk_tokens",
@@ -458,7 +459,7 @@ class ReviewService:
         tenant_id = payload.get("tenant_id", "default")
         task = self.store.get(task_id, tenant_id) if task_id else None
         if task and task.get("state") not in {
-            TaskState.SUCCESS.value, TaskState.FAILED.value, TaskState.CANCELLED.value,
+            TaskState.SUCCESS.value, TaskState.FAILED.value, TaskState.CANCELLED.value, TaskState.PAUSED_BUDGET.value,
         }:
             step = max(
                 [int(item.get("step", 0)) for item in task.get("trace", [])] or [0]
@@ -506,7 +507,8 @@ class ReviewService:
         self._authorize_repository(tenant_id, repository)
         task_id = self._create_deferred_task(
             repository, number, "github-webhook", tenant_id,
-            {"diff_url": diff_url},
+            {"diff_url": diff_url, "github_issue_url": pull.get("issue_url", ""),
+             "installation_id": installation_id},
         )
         self.queue.submit({
             "task_id": task_id, "repository": repository, "pull_request": number,
@@ -568,24 +570,63 @@ class ReviewService:
         metrics.inc("feedback_total")
         return {"recorded": True, "category": category}
 
-    def resume_task(self, task_id: str, tenant_id: Optional[str] = None) -> dict:
+    def resume_task(self, task_id: str, tenant_id: Optional[str] = None, additional_tokens: int = 0) -> dict:
+        if type(additional_tokens) is not int or not 0 <= additional_tokens <= 1000000:
+            raise ValueError("additional_tokens must be an integer between 0 and 1000000")
         task = self.store.get(task_id, tenant_id)
         if not task:
             raise ValueError("task not found")
+        self._authorize_repository(task["tenant_id"], task["repository"])
         if task["state"] == "SUCCESS":
             return {"task_id": task_id, "state": "SUCCESS", "report": task["report"]}
-        diff = self.store.get_task_payload(task_id)
-        if diff is None:
+        if self.store.get_task_payload(task_id) is None:
             raise ValueError("task payload is no longer available")
-        self.queue.submit({
-            "task_id": task_id, "repository": task["repository"],
-            "pull_request": task.get("pull_request"),
-            "tenant_id": task.get("tenant_id", "default"),
-        }, message_id=task_id)
+        data = task["input"]
+        is_batched = data.get("review_engine") == ENGINE
+        if additional_tokens and not is_batched:
+            raise ValueError("additional_tokens requires a batched review")
+        if is_batched:
+            with self.store.review_lock(task_id) as acquired:
+                if not acquired:
+                    raise ReviewConflict("Task is already running")
+                task = self.store.get(task_id, tenant_id)
+                data = task["input"]
+                if task["state"] not in {"PAUSED_BUDGET", "FAILED"} or task["cancel_requested"]:
+                    raise ReviewConflict("Only paused or failed reviews can be resumed")
+                if task["state"] == "PAUSED_BUDGET" and not additional_tokens:
+                    raise ValueError("additional_tokens is required to resume a budget-paused review")
+                previous_tokens = int(data.get("additional_budget_tokens", 0))
+                self.store.update_task_input(
+                    task_id, {"additional_budget_tokens": previous_tokens + additional_tokens},
+                    event=self.batch_review._event(task, TaskState.PENDING, "Resume queued"),
+                )
+        try:
+            self.queue.submit({
+                "task_id": task_id, "repository": task["repository"],
+                "pull_request": task.get("pull_request"), "tenant_id": task["tenant_id"],
+                "github_issue_url": data.get("github_issue_url"),
+                "installation_id": data.get("installation_id"),
+            }, message_id=task_id)
+        except Exception:
+            if is_batched:
+                with self.store.review_lock(task_id) as acquired:
+                    current = self.store.get(task_id, tenant_id)
+                    if acquired and current["state"] == "PENDING":
+                        state = TaskState.CANCELLED if current["cancel_requested"] else TaskState(task["state"])
+                        self.store.update_task_input(
+                            task_id, {"additional_budget_tokens": previous_tokens},
+                            event=self.batch_review._event(current, state, "Resume could not be queued"),
+                        )
+            raise
         return {"task_id": task_id, "state": "PENDING", "resumed": True}
 
     def cancel_task(self, task_id: str, tenant_id: Optional[str] = None) -> bool:
-        return self.store.request_cancel(task_id, tenant_id)
+        requested = self.store.request_cancel(task_id, tenant_id)
+        if requested:
+            task = self.store.get(task_id, tenant_id)
+            if task["state"] == "PAUSED_BUDGET":
+                self.store.cancel(task_id, self.batch_review._event(task, TaskState.CANCELLED, "Review cancelled"))
+        return requested
 
     def _authorize_repository(self, tenant_id: str, repository: str) -> None:
         if not self.store.repository_allowed(tenant_id, repository):

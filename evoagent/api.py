@@ -92,12 +92,14 @@ class ApiHandler(BaseHTTPRequestHandler):
         self._headers(200, content_type, len(body))
         self.wfile.write(body)
 
-    def _read_body(self) -> bytes:
+    def _read_body(self, allow_empty: bool = False) -> bytes:
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             raise ValueError("invalid Content-Length")
         limit = self.settings.max_diff_bytes + 256 * 1024
+        if length == 0 and allow_empty:
+            return b""
         if length <= 0 or length > limit:
             raise ValueError("request body is empty or too large")
         return self.rfile.read(length)
@@ -294,7 +296,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             if not task or not self.service.store.repository_allowed(principal.tenant_id, task["repository"]):
                 self._send_json(404, {"error": "task not found"})
                 return
-            details = self.service.batch_review.details(task)
+            details = self.service.batch_review.details(task, may_review=principal.can("review"))
             if task_match:
                 self._send_json(200, details)
                 return
@@ -311,7 +313,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         path = parsed_url.path
         query = urllib.parse.parse_qs(parsed_url.query)
         try:
-            body = self._read_body()
+            body = self._read_body(allow_empty=bool(RESUME.fullmatch(path)))
             if path == "/v1/auth/login":
                 if not self.settings.auth_required:
                     self._send_json(409, {"error": "authentication is disabled"})
@@ -438,7 +440,9 @@ class ApiHandler(BaseHTTPRequestHandler):
             match = RESUME.match(path)
             if match:
                 principal = self._principal("review")
-                result = self.service.resume_task(match.group(1), principal.tenant_id)
+                payload = self._read_json(body) if body else {}
+                result = self.service.resume_task(match.group(1), principal.tenant_id,
+                                                  payload.get("additional_tokens", 0))
                 self.service.store.audit(
                     principal.tenant_id, principal.username, "task.resume", match.group(1)
                 )

@@ -14,6 +14,7 @@ const stateLabels = {
   PLANNING: "规划中",
   EXECUTING: "执行中",
   REVIEWING: "汇总中",
+  PAUSED_BUDGET: "预算暂停",
   SUCCESS: "已完成",
   FAILED: "失败",
   CANCELLED: "已取消",
@@ -241,11 +242,13 @@ async function loadTasks() {
 async function openTask(id) {
   show("tasks");
   $("#task-report").textContent = "正在加载任务报告…";
+  $("#resume-budget").classList.add("hidden");
   $("#feedback-panel").classList.add("hidden");
   try {
     const task = await api(`/v1/tasks/${encodeURIComponent(id)}`);
     selectedTask = id;
     selectedTaskData = task;
+    $("#resume-budget").classList.toggle("hidden", task.state !== "PAUSED_BUDGET" || !task.actions?.resume);
     $("#task-report").textContent = formatJson(task);
     $("#create-fix").classList.toggle("hidden", !(task.report && task.pull_request));
     const feedbackReady = task.state === "SUCCESS" && task.report;
@@ -385,9 +388,34 @@ $("#review-form").addEventListener("submit", async (event) => {
     });
     output.textContent = formatJson(data);
     toast("审查任务已成功提交");
+    if (data.state === "PAUSED_BUDGET") await openTask(data.task_id);
     loadDashboard();
   } catch (error) {
     output.textContent = error.message;
+  } finally {
+    setButtonBusy(button, false);
+  }
+});
+
+$("#resume-budget").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!selectedTask || selectedTaskData?.state !== "PAUSED_BUDGET") return;
+  const taskId = selectedTask;
+  const form = event.currentTarget;
+  const button = $('button[type="submit"]', form);
+  const additionalTokens = Number(new FormData(form).get("additional_tokens"));
+  setButtonBusy(button, true, "正在续跑…");
+  try {
+    await api("/v1/tasks/" + encodeURIComponent(taskId) + "/resume", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ additional_tokens: additionalTokens }),
+    });
+    form.reset();
+    toast("已追加额度，任务已重新入队");
+    if (selectedTask === taskId) await openTask(taskId);
+  } catch (error) {
+    toast(error.message);
   } finally {
     setButtonBusy(button, false);
   }

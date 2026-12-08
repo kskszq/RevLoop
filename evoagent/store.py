@@ -909,7 +909,10 @@ class TaskStore:
                 (task_id, diff, utc_now()),
             )
 
-    def update_task_input(self, task_id: str, updates: Dict[str, Any]) -> None:
+    def update_task_input(
+        self, task_id: str, updates: Dict[str, Any], *,
+        event: Optional[TraceEvent] = None,
+    ) -> None:
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 "SELECT input_json FROM tasks WHERE id=?", (task_id,)
@@ -922,6 +925,14 @@ class TaskStore:
                 "UPDATE tasks SET input_json=?,updated_at=? WHERE id=?",
                 (json.dumps(value, ensure_ascii=False), utc_now(), task_id),
             )
+
+            if event is not None:
+                conn.execute("UPDATE tasks SET state=?,updated_at=? WHERE id=?",
+                             (event.state.value, event.created_at, task_id))
+                conn.execute(
+                    "INSERT INTO trace_events(task_id,step,state,message,created_at) VALUES (?,?,?,?,?)",
+                    (task_id, event.step, event.state.value, event.message, event.created_at),
+                )
 
     def get_task_payload(self, task_id: str) -> Optional[str]:
         with self._connect() as conn:

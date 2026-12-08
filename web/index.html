@@ -160,6 +160,11 @@
               <h3>任务报告</h3>
               <button class="button danger hidden" id="create-fix">创建修复分支</button>
             </div>
+            <form class="feedback-panel hidden" id="resume-budget">
+              <label for="additional-tokens">追加 Token 额度</label>
+              <input id="additional-tokens" name="additional_tokens" type="number" min="1" max="1000000" step="1" required>
+              <button class="button" type="submit">继续审查</button>
+            </form>
             <pre id="task-report">请选择一个已完成的任务。</pre>
             <section class="feedback-panel hidden" id="feedback-panel" aria-labelledby="feedback-title">
               <div class="feedback-head">
