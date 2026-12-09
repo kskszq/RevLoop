@@ -22,6 +22,23 @@ const stateLabels = {
 
 let selectedTask = null;
 let selectedTaskData = null;
+let taskPoll = null;
+let listPoll = null;
+let taskRequest = 0;
+let listRequest = 0;
+let tasksPage = 1;
+let taskFilters = {};
+let selectedFinding = null;
+let activeFile = null;
+let diffPage = null;
+let diffRequest = 0;
+let findingLimit = 30;
+const currentView = () => location.hash.slice(1).split("/")[0] || "overview";
+const taskHash = () => `#tasks${selectedTask ? `/${selectedTask}${selectedFinding ? `/${selectedFinding}` : ""}` : ""}`;
+const runningStates = new Set(["PENDING", "PLANNING", "EXECUTING", "REVIEWING"]);
+const postJson = (path, body = {}) => api(path, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
 let accessToken = localStorage.getItem("evoagent_token") || "";
 let toastTimer = null;
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -89,7 +106,14 @@ function setButtonBusy(button, busy, busyText) {
 }
 
 function show(view, updateHash = true) {
-  if (!titles[view]) {
+  const [section, id, finding] = view.split("/");
+  view = section;
+  if (view === "tasks" && !updateHash) {
+    const next = /^[a-f0-9-]+$/.test(id || "") ? id : null;
+    if (next !== selectedTask) resetTask(next);
+    selectedFinding = /^[a-f0-9]{32}$/.test(finding || "") ? finding : null;
+  }
+  if (!Object.hasOwn(titles, view)) {
     view = "overview";
     history.replaceState(null, "", "#overview");
   }
@@ -102,9 +126,15 @@ function show(view, updateHash = true) {
   $(`#view-${view}`).classList.add("active");
   $("#page-title").textContent = titles[view];
   document.title = `${titles[view]} · EvoAgent`;
-  if (updateHash) history.replaceState(null, "", `#${view}`);
+  if (updateHash) history.replaceState(null, "", view === "tasks" ? taskHash() : `#${view}`);
 
-  if (view === "tasks") loadTasks();
+  if (view === "tasks") {
+    loadTasks();
+    if (selectedTask) refreshTask(selectedTask);
+  } else {
+    clearTimeout(taskPoll);
+    clearTimeout(listPoll);
+  }
   if (view === "skills") loadSkills();
   if (view === "evolution") loadFailures();
   window.scrollTo({ top: 0, behavior: reduceMotion.matches ? "auto" : "smooth" });
@@ -226,42 +256,335 @@ async function loadDashboard() {
   }
 }
 
-async function loadTasks() {
+async function loadTasks(quiet = false) {
+  clearTimeout(listPoll);
   const root = $("#all-tasks");
-  root.innerHTML = '<div class="list-loading"></div><div class="list-loading"></div>';
+  const request = ++listRequest;
+  if (!quiet) root.innerHTML = '<div class="list-loading"></div><div class="list-loading"></div>';
   try {
-    const data = await api("/api/tasks");
-    root.innerHTML = taskRows(data.tasks || []);
-    bindTasks(root);
+    const data = await api(`/api/tasks?${new URLSearchParams({ ...taskFilters, page: tasksPage })}`);
+    if (request !== listRequest || currentView() !== "tasks") return;
+    const tasks = data.tasks || [];
+    const rows = tasks.length ? taskRows(tasks) : '<p class="muted">当前筛选条件下没有任务。</p>';
+    if (root.dataset.rendered !== rows || !quiet) {
+      root.innerHTML = rows;
+      root.dataset.rendered = rows;
+      bindTasks(root);
+    }
+    markActiveTask();
+    $("#task-page").textContent = `第 ${data.page} 页`;
+    $("#task-prev").disabled = tasksPage === 1;
+    $("#task-next").disabled = !data.has_next;
+    if (tasks.some((task) => runningStates.has(task.state))) {
+      listPoll = setTimeout(() => loadTasks(true), 4500);
+    }
   } catch (error) {
+    if (quiet || request !== listRequest) return;
     root.innerHTML = '<div class="empty-state"><span>任务加载失败</span></div>';
     toast(error.message);
   }
 }
 
-async function openTask(id) {
-  show("tasks");
-  $("#task-report").textContent = "正在加载任务报告…";
-  $("#resume-budget").classList.add("hidden");
-  $("#feedback-panel").classList.add("hidden");
+function markActiveTask() {
+  $$("#all-tasks [data-task]").forEach((row) => row.setAttribute("aria-current", row.dataset.task === selectedTask ? "true" : "false"));
+}
+
+function resetTask(id) {
+  selectedTask = id;
+  selectedTaskData = selectedFinding = activeFile = diffPage = null;
+  findingLimit = 30;
+  ++diffRequest;
+  $("#diff-title").textContent = "代码变更";
+  $("#diff-prev").disabled = $("#diff-next").disabled = true;
+  $("#task-progress").textContent = id ? "正在加载任务…" : "选择一个任务查看进度。";
+  $("#task-title").textContent = "任务报告";
+  for (const name of ["task-report", "task-pr-meta", "task-coverage", "diff-code", "fix-result"]) {
+    $(`#${name}`).textContent = "";
+    delete $(`#${name}`).dataset.rendered;
+  }
+  for (const name of ["feedback-panel", "create-fix", "cancel-review", "resume-review",
+    "download-review", "resume-budget", "review-workspace", "fix-result"]) $(`#${name}`).classList.add("hidden");
+  markActiveTask();
+}
+
+function openTask(id) {
+  if (selectedTask !== id) resetTask(id);
+  if (location.hash !== taskHash()) history.pushState(null, "", taskHash());
+  show(taskHash().slice(1), false);
+}
+
+async function refreshTask(id, forceContent = false) {
+  clearTimeout(taskPoll);
+  const request = ++taskRequest;
   try {
-    const task = await api(`/v1/tasks/${encodeURIComponent(id)}`);
-    selectedTask = id;
-    selectedTaskData = task;
-    $("#resume-budget").classList.toggle("hidden", task.state !== "PAUSED_BUDGET" || !task.actions?.resume);
-    $("#task-report").textContent = formatJson(task);
-    $("#create-fix").classList.toggle("hidden", !(task.report && task.pull_request));
-    const feedbackReady = task.state === "SUCCESS" && task.report;
-    $("#feedback-panel").classList.toggle("hidden", !feedbackReady);
-    if (feedbackReady) {
-      populateFeedbackFindings(task.report.findings || []);
-      await loadTaskFeedback(id);
+    const endpoint = `/v1/tasks/${encodeURIComponent(id)}`;
+    const progress = await api(`${endpoint}/progress`);
+    if (request !== taskRequest || selectedTask !== id || currentView() !== "tasks") return;
+    const previous = selectedTaskData;
+    const needsContent = forceContent || !previous?.content || previous.state !== progress.state;
+    selectedTaskData = { ...previous, ...progress };
+    renderTaskProgress(selectedTaskData);
+    if (needsContent) {
+      const content = await api(`${endpoint}/workbench`);
+      if (request !== taskRequest || selectedTask !== id || currentView() !== "tasks") return;
+      const task = selectedTaskData = { ...progress, ...content, coverage: progress.coverage, content };
+      renderReviewWorkspace(task);
+      renderTaskProgress(task);
+      const feedbackReady = task.state === "SUCCESS" && task.report && task.actions.review;
+      $("#feedback-panel").classList.toggle("hidden", !feedbackReady);
+      if (feedbackReady && (!previous?.report || previous.state !== task.state)) {
+        populateFeedbackFindings(task.report.findings || []);
+        loadTaskFeedback(id);
+      }
+    } else if (selectedFinding !== previous?.visibleFinding) {
+      renderFindingList(true);
+    }
+    if (previous?.state !== progress.state) loadTasks(true);
+    if (runningStates.has(progress.state) || progress.cancel_requested && progress.state === "PAUSED_BUDGET") {
+      taskPoll = setTimeout(() => refreshTask(id), document.hidden ? 12000 : 2300);
     }
   } catch (error) {
-    $("#task-report").textContent = error.message;
-    selectedTaskData = null;
+    if (request !== taskRequest || selectedTask !== id || currentView() !== "tasks") return;
+    $("#task-progress").textContent = error.message;
+    if (runningStates.has(selectedTaskData?.state)) taskPoll = setTimeout(() => refreshTask(id), 5000);
   }
 }
+
+$("#task-filters").addEventListener("submit", (event) => {
+  event.preventDefault();
+  taskFilters = Object.fromEntries([...new FormData(event.currentTarget)].map(([key, value]) => [key, value.trim()]));
+  tasksPage = 1;
+  loadTasks();
+});
+$("#task-filters").addEventListener("reset", () => { taskFilters = {}; tasksPage = 1; loadTasks(); });
+$("#task-prev").addEventListener("click", () => { if (tasksPage > 1) { tasksPage--; loadTasks(); } });
+$("#task-next").addEventListener("click", () => { tasksPage++; loadTasks(); });
+
+function renderTaskProgress(task) {
+  const report = task.report;
+  const coverage = task.coverage;
+  const status = task.cancel_requested && runningStates.has(task.state) ? "正在取消" : stateLabels[task.state] || task.state;
+  const meter = task.budget;
+  const progress = $("#task-progress");
+  const details = [status];
+  if (coverage) details.push(coverage.total ? `${coverage.completed} / ${coverage.total} 批已审` : coverage.complete ? "无可审查文本" : "等待分批计划");
+  else details.push("历史任务，未记录分批覆盖");
+  if (meter) details.push(`${Number(meter.charged_tokens || 0).toLocaleString()} / ${Number(meter.limit).toLocaleString()} Token`);
+  const errorHints = { invalid_action: "模型返回了不支持的动作，可重试本批。", invalid_action_payload: "模型返回缺少必要字段，可重试本批。",
+    empty_model_content: "模型返回空内容，可重试本批。", invalid_model_json: "模型内容不是有效 JSON，可重试本批。",
+    output_truncated: "模型输出被截断，可重试本批。", input_budget: "请求超出角色输入预算，需要检查模型与角色额度。" };
+  if (task.error && task.state === "FAILED") details.push(errorHints[task.error_code] || task.error);
+  if (task.state === "PAUSED_BUDGET") details.push("追加预算后继续审查剩余批次");
+  const phases = { created: "准备中", scanned: "已扫描", delegated: "已分派", "workers-completed": "Worker 已完成", "critic-completed": "Critic 已复核", "revision-1-completed": "已返工", completed: "已汇总" };
+  if (task.current?.id && runningStates.has(task.state)) details.push(`当前批次 ${task.current.id}${phases[task.current.phase] ? ` · ${phases[task.current.phase]}` : ""}`);
+  const text = details.join(" · ");
+  if (progress.textContent !== text) progress.textContent = text;
+
+  $("#cancel-review").classList.toggle("hidden", !task.actions?.cancel);
+  $("#resume-review").classList.toggle("hidden", !task.actions?.resume || task.state === "PAUSED_BUDGET");
+  $("#resume-budget").classList.toggle("hidden", !task.actions?.resume || task.state !== "PAUSED_BUDGET");
+  $("#download-review").classList.toggle("hidden", !report && !task.has_report);
+  $("#create-fix").classList.toggle("hidden", !task.actions?.fix || !!task.fix_result);
+  $("#task-title").textContent = `${task.repository}${task.pull_request ? ` #${task.pull_request}` : ""}`;
+  if (task.fix_result) renderFix(task.fix_result);
+
+  const fullCoverage = task.content?.coverage;
+  const batches = fullCoverage?.batches || [];
+  const batchLabels = { completed: "已审", running: "审查中", failed: "失败", paused: "暂停", pending: "待审", cancelled: "已取消" };
+  renderStable($("#task-coverage"), `
+    ${batches.length ? `<details><summary>查看批次与未审范围</summary><ol class="workbench-list">${batches.map((batch) => `
+      <li><details><summary>批次 ${escapeHtml(batch.id)} · ${batchLabels[batch.status] || escapeHtml(batch.status)} · ${escapeHtml(batch.files.join("、"))}</summary>
+      <ul>${batch.ranges.map((range) => `<li>${escapeHtml(range.path)} · ${range.side === "old" ? "旧" : "新"} ${range.start}${range.end === range.start ? "" : `–${range.end}`}${range.offset ? ` · 偏移 ${range.offset}` : ""}</li>`).join("")}</ul></details></li>`).join("")}</ol></details>` : ""}
+    ${fullCoverage?.metadata?.length ? `<details><summary>文件元信息及非文本变更</summary><ul>${fullCoverage.metadata.map((item) => `<li>${escapeHtml(item.detail || `${item.path} (${item.kind})`)}</li>`).join("")}</ul></details>` : ""}
+    ${(task.trace || []).length ? `<details><summary>运行时间线</summary><ol class="workbench-list">${task.trace.map((event) => `<li>${escapeHtml(formatTime(event.created_at))} · ${escapeHtml(event.message)}</li>`).join("")}</ol></details>` : ""}
+    ${runningStates.has(task.state) && coverage?.completed > (fullCoverage?.completed || 0) ? '<button class="button secondary" type="button" data-load-partial>载入最新部分结果</button>' : ""}`);
+  const partial = $("[data-load-partial]");
+  if (partial) partial.onclick = () => refreshTask(task.id, true);
+}
+
+function renderStable(element, html) {
+  if (element.dataset.rendered === html) return;
+  const open = [...element.querySelectorAll("details")].map((item) => item.open);
+  element.innerHTML = html;
+  element.dataset.rendered = html;
+  element.querySelectorAll("details").forEach((item, index) => { item.open = !!open[index]; });
+}
+
+const severityLabels = { critical: "严重", high: "高", medium: "中", low: "低" };
+
+function githubLink(value, label) {
+  try {
+    const url = new URL(value);
+    if (url.origin === "https://github.com" && !url.username && !url.password) {
+      return `<a href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
+    }
+  } catch { /* A missing provider URL is valid for manually supplied diffs. */ }
+  return "";
+}
+
+function renderFix(result) {
+  const target = $("#fix-result");
+  target.classList.remove("hidden");
+  const branch = result.branch || result.fix_branch;
+  const url = result.draft_pr_url || result.pull_request?.html_url || result.draft_pull_request?.url;
+  renderStable(target, `<p><strong>修复结果</strong>${branch ? ` · ${escapeHtml(branch)}` : ""} ${githubLink(url, "查看 Draft PR")}</p>
+    ${result.error ? `<p>${escapeHtml(result.error)}</p>` : ""}<details><summary>验证与修复明细</summary><pre>${escapeHtml(formatJson(result))}</pre></details>`);
+}
+
+function renderReviewWorkspace(task) {
+  const files = task.files || [];
+  $("#review-workspace").classList.remove("hidden");
+  $("#diff-file-count").textContent = files.length;
+  const group = new Map();
+  for (const file of files) {
+    const slash = file.path.lastIndexOf("/");
+    const folder = slash < 0 ? "" : file.path.slice(0, slash);
+    if (!group.has(folder)) group.set(folder, []);
+    group.get(folder).push({ ...file, label: file.path.slice(slash + 1) });
+  }
+  function buttons(entries) {
+    return entries.map((file) => `<button type="button" class="code-file" data-file="${escapeHtml(file.id)}" title="${escapeHtml(file.path)}">
+      <span>${escapeHtml(file.label)}</span><small>${file.kind ? "元信息" : `+${file.added} −${file.removed}`}</small></button>`).join("");
+  }
+  $("#diff-files").innerHTML = files.length ? [...group].map(([folder, entries]) => folder
+    ? `<details open><summary title="${escapeHtml(folder)}">${escapeHtml(folder)}</summary>${buttons(entries)}</details>` : buttons(entries)).join("")
+    : '<p class="muted">暂时没有可显示的文件。</p>';
+  $$("[data-file]", $("#diff-files")).forEach((button) => button.addEventListener("click", () => {
+    selectedFinding = null;
+    history.replaceState(null, "", taskHash());
+    renderFindingList(false);
+    openDiff(button.dataset.file);
+  }));
+  renderTaskLinks(task);
+  renderFindingList(Boolean(selectedFinding));
+  if (!activeFile) $("#diff-status").textContent = task.diff_error || "选择文件或发现查看代码。";
+}
+
+function renderTaskLinks(task) {
+  const target = $("#task-pr-meta");
+  target.innerHTML = '<div class="task-links"><button type="button" class="button secondary" data-copy-task>复制任务链接</button></div>';
+  $("[data-copy-task]", target).onclick = () => copyReviewLink("#tasks/" + task.id);
+}
+
+async function copyReviewLink(hash) {
+  const url = new URL(location.href);
+  url.hash = hash;
+  try {
+    await navigator.clipboard.writeText(url.href);
+    toast("链接已复制");
+  } catch {
+    toast("请从地址栏复制当前链接");
+  }
+}
+
+function renderFindingList(openAnchor) {
+  const task = selectedTaskData;
+  if (!task?.content) return;
+  const all = task.report?.findings || [];
+  const severity = $("#finding-severity").value;
+  const filtered = all.filter((item) => !severity || severity === item.severity);
+  const active = all.find((item) => item.id === selectedFinding);
+  const root = $("#finding-list");
+  root.innerHTML = `<p class="muted">${task.partial ? "部分结果" : "审查发现"} · ${filtered.length} / ${all.length}</p>`
+    + (filtered.length ? filtered.slice(0, findingLimit).map((item) => `<button type="button" class="finding-row" data-finding="${escapeHtml(item.id)}" aria-current="${active?.id === item.id}">
+      <span><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.path)} · ${escapeHtml(item.line)}</small></span>
+      <small>${escapeHtml(severityLabels[item.severity] || item.severity)}</small></button>`).join("")
+      : '<p class="muted">没有符合条件的发现。</p>')
+    + (filtered.length > findingLimit ? '<button class="button secondary" type="button" data-more-findings>显示更多</button>' : "");
+  $$("[data-finding]", root).forEach((button) => button.addEventListener("click", () => {
+    selectedFinding = button.dataset.finding;
+    if (location.hash !== taskHash()) history.pushState(null, "", taskHash());
+    renderFindingList(true);
+    $("[data-finding][aria-current=true]", root)?.focus({ preventScroll: true });
+  }));
+  if ($("[data-more-findings]", root)) $("[data-more-findings]", root).onclick = () => { findingLimit += 30; renderFindingList(false); };
+  task.visibleFinding = selectedFinding;
+  renderFindingDetail(task, active);
+  if (openAnchor && active?.file_id) openDiff(active.file_id, 0, active.line_side || "new", active.line, true);
+}
+
+function renderFindingDetail(task, finding) {
+  const target = $("#task-report");
+  if (!finding) {
+    target.innerHTML = task.report?.summary ? `<p class="muted">${escapeHtml(task.report.summary)}</p>` : "";
+    return;
+  }
+  target.innerHTML = `<section class="finding-detail"><h4>${escapeHtml(finding.title)}</h4>
+    <p class="muted">${escapeHtml(finding.path)} · ${finding.line_side === "old" ? "旧行" : "新行"} ${escapeHtml(finding.line)} · ${escapeHtml(finding.rule_id)}</p>
+    <p>${escapeHtml(finding.explanation)}</p><pre>${escapeHtml(finding.evidence)}</pre>
+    ${!finding.file_id ? '<p class="muted">这条发现没有可定位的 Diff 行。</p>' : ""}
+    ${finding.fix ? `<p><strong>修复建议</strong>　${escapeHtml(finding.fix)}</p>` : ""}
+    ${finding.test ? `<p><strong>验证建议</strong>　${escapeHtml(finding.test)}</p>` : ""}
+    ${(finding.evidence_refs || []).length ? `<details><summary>证据来源</summary><pre>${escapeHtml(formatJson(finding.evidence_refs))}</pre></details>` : ""}
+    <button type="button" class="button secondary" data-copy-finding>复制发现链接</button></section>`;
+  $("[data-copy-finding]", target).onclick = () => copyReviewLink("#tasks/" + task.id + "/" + finding.id);
+}
+
+async function openDiff(file, offset = 0, side = "new", line = 0, jump = false) {
+  if (!selectedTask) return;
+  const id = selectedTask;
+  const request = ++diffRequest;
+  activeFile = file;
+  $$("[data-file]", $("#diff-files")).forEach((button) => button.setAttribute("aria-current", button.dataset.file === file ? "true" : "false"));
+  $("#diff-prev").disabled = $("#diff-next").disabled = true;
+  $("#diff-status").textContent = "正在加载代码…";
+  try {
+    const data = await api(`/v1/tasks/${id}/diff?${new URLSearchParams({ file, offset, side, line })}`);
+    if (request !== diffRequest || selectedTask !== id || currentView() !== "tasks") return;
+    diffPage = data;
+    $("#diff-title").textContent = data.path;
+    $("#diff-status").textContent = data.rows.length ? `变更行 ${data.offset + 1}–${data.offset + data.rows.length} / ${data.total}` : "此文件仅有元信息或非文本变更。";
+    const code = $("#diff-code");
+    code.innerHTML = data.rows.length ? `<div class="diff-columns"><span>旧</span><span>新</span><span>代码</span></div>${data.rows.map((row) => `<div class="diff-line ${row.kind === "+" ? "diff-added" : row.kind === "-" ? "diff-removed" : ""} ${row.id === data.anchor_id ? "diff-anchor" : ""}">
+      <span>${row.old ?? ""}</span><span>${row.new ?? ""}</span><code>${escapeHtml(row.kind)}${escapeHtml(row.text)}${row.truncated ? " …（显示截断）" : ""}</code></div>`).join("")}` : "";
+    $("#diff-prev").disabled = data.offset === 0;
+    $("#diff-next").disabled = data.next_offset === null;
+    code.scrollTop = 0;
+    const anchor = $(".diff-anchor", code);
+    if (anchor) code.scrollTop = Math.max(0, anchor.offsetTop - code.offsetTop - 90);
+    if (jump && matchMedia("(max-width: 760px)").matches) $(".diff-pane").scrollIntoView({ block: "nearest" });
+  } catch (error) {
+    if (request !== diffRequest) return;
+    $("#diff-code").textContent = "";
+    $("#diff-status").textContent = error.message;
+  }
+}
+
+$("#finding-severity").onchange = () => { findingLimit = 30; renderFindingList(false); };
+$("#diff-prev").onclick = () => { if (activeFile && diffPage) openDiff(activeFile, Math.max(0, diffPage.offset - 100)); };
+$("#diff-next").onclick = () => { if (activeFile && diffPage?.next_offset != null) openDiff(activeFile, diffPage.next_offset); };
+
+async function performTaskAction(button, action, data = {}) {
+  if (!selectedTask) return;
+  const id = selectedTask;
+  setButtonBusy(button, true, "正在提交…");
+  try {
+    await postJson(`/v1/tasks/${encodeURIComponent(id)}/${action}`, data);
+    if (selectedTask === id) await refreshTask(id);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    setButtonBusy(button, false);
+  }
+}
+
+$("#cancel-review").addEventListener("click", (event) => performTaskAction(event.currentTarget, "cancel"));
+$("#resume-review").addEventListener("click", (event) => performTaskAction(event.currentTarget, "resume"));
+$("#resume-budget").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  performTaskAction($("button", form), "resume", { additional_tokens: Number(new FormData(form).get("additional_tokens")) });
+});
+$("#download-review").addEventListener("click", async () => {
+  const id = selectedTask;
+  try {
+    const markdown = await api(`/v1/tasks/${encodeURIComponent(id)}/report`);
+    const href = URL.createObjectURL(new Blob([markdown], { type: "text/markdown" }));
+    const link = Object.assign(document.createElement("a"), { href, download: `evoagent-${id}.md` });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+  } catch (error) { toast(error.message); }
+});
 
 const feedbackLabels = {
   false_positive: "误报",
@@ -397,42 +720,19 @@ $("#review-form").addEventListener("submit", async (event) => {
   }
 });
 
-$("#resume-budget").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (!selectedTask || selectedTaskData?.state !== "PAUSED_BUDGET") return;
-  const taskId = selectedTask;
-  const form = event.currentTarget;
-  const button = $('button[type="submit"]', form);
-  const additionalTokens = Number(new FormData(form).get("additional_tokens"));
-  setButtonBusy(button, true, "正在续跑…");
-  try {
-    await api("/v1/tasks/" + encodeURIComponent(taskId) + "/resume", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ additional_tokens: additionalTokens }),
-    });
-    form.reset();
-    toast("已追加额度，任务已重新入队");
-    if (selectedTask === taskId) await openTask(taskId);
-  } catch (error) {
-    toast(error.message);
-  } finally {
-    setButtonBusy(button, false);
-  }
-});
-
 $("#create-fix").addEventListener("click", async () => {
   if (!selectedTask) return;
+  const id = selectedTask;
   const button = $("#create-fix");
   setButtonBusy(button, true, "正在创建…");
   try {
-    const data = await api(`/v1/tasks/${encodeURIComponent(selectedTask)}/fix`, {
+    const data = await api(`/v1/tasks/${encodeURIComponent(id)}/fix`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
     });
-    $("#task-report").textContent = formatJson(data);
-    toast("修复分支已创建");
+    if (selectedTask === id) { renderFix(data); refreshTask(id, true); }
+    toast("修复请求已完成，可查看验证结果");
   } catch (error) {
     toast(error.message);
   } finally {
@@ -554,9 +854,11 @@ $("#auto-evolve").addEventListener("click", async () => {
 });
 
 $("#refresh").addEventListener("click", async () => {
-  const view = location.hash.slice(1) || "overview";
+  const view = currentView();
   if (view === "overview") await loadDashboard();
-  else if (view === "tasks") await loadTasks();
+  else if (view === "tasks") {
+    await Promise.all([loadTasks(), selectedTask ? refreshTask(selectedTask, true) : null]);
+  }
   else if (view === "skills") await loadSkills();
   else if (view === "evolution") await loadFailures();
   else await loadDashboard();
@@ -584,6 +886,7 @@ $("#login-form").addEventListener("submit", async (event) => {
     $("#login-overlay").classList.add("hidden");
     $("#logout").classList.remove("hidden");
     $("#login-error").textContent = "";
+    show(location.hash.slice(1) || "overview", false);
     await loadDashboard();
   } catch (error) {
     $("#login-error").textContent = error.message;
@@ -595,6 +898,12 @@ $("#login-form").addEventListener("submit", async (event) => {
 $("#logout").addEventListener("click", () => {
   accessToken = "";
   localStorage.removeItem("evoagent_token");
+  clearTimeout(taskPoll);
+  clearTimeout(listPoll);
+  ++taskRequest;
+  ++listRequest;
+  resetTask(null);
+  $("#all-tasks").textContent = "";
   $("#login-overlay").classList.remove("hidden");
   $("#logout").classList.add("hidden");
 });

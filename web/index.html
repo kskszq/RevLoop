@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b0d10">
   <title>EvoAgent · 智能代码审查控制台</title>
   <meta name="description" content="EvoAgent 多智能体代码审查、自动修复与 Skill 演进控制台">
-  <link rel="stylesheet" href="/assets/app.css?v=20260805.5">
+  <link rel="stylesheet" href="/assets/app.css?v=20261209.1">
   <link rel="stylesheet" href="/assets/login.css?v=20260805">
 </head>
 <body>
@@ -149,23 +149,49 @@
           <div><h2>审查任务</h2><p>跟踪任务状态，查看报告并创建安全修复分支。</p></div>
         </div>
         <div class="tasks-layout">
-          <article class="panel">
+          <article class="panel task-list-panel">
             <div class="panel-head">
-              <h3>全部任务</h3><span class="muted">选择任务查看详情</span>
+              <h3>任务列表</h3>
             </div>
+            <form id="task-filters">
+              <label>仓库<input name="repository" placeholder="owner/repository" maxlength="250"></label>
+              <div class="field-row"><label>PR 编号<input name="pull_request" type="number" min="1"></label>
+                <label>状态<select name="state"><option value="">全部</option><option value="PENDING">等待中</option><option value="PLANNING">规划中</option><option value="EXECUTING">执行中</option><option value="REVIEWING">汇总中</option><option value="PAUSED_BUDGET">预算暂停</option><option value="SUCCESS">已完成</option><option value="FAILED">失败</option><option value="CANCELLED">已取消</option></select></label></div>
+              <div class="workbench-actions"><button class="button secondary" type="submit">筛选</button><button class="button secondary" type="reset">清除</button></div>
+            </form>
             <div id="all-tasks" class="task-list"><div class="list-loading"></div></div>
+            <nav class="workbench-actions task-pages" aria-label="任务分页"><button class="button secondary" id="task-prev" type="button" disabled>上一页</button><span id="task-page">第 1 页</span><button class="button secondary" id="task-next" type="button" disabled>下一页</button></nav>
           </article>
           <article class="panel report-panel">
             <div class="panel-head">
-              <h3>任务报告</h3>
+              <div><h3 id="task-title">任务报告</h3><div id="task-pr-meta"></div></div>
               <button class="button danger hidden" id="create-fix">创建修复分支</button>
             </div>
-            <form class="feedback-panel hidden" id="resume-budget">
-              <label for="additional-tokens">追加 Token 额度</label>
-              <input id="additional-tokens" name="additional_tokens" type="number" min="1" max="1000000" step="1" required>
-              <button class="button" type="submit">继续审查</button>
+            <div id="task-progress" class="workbench-progress" aria-live="polite">选择一个任务查看进度。</div>
+            <div class="workbench-actions">
+              <button class="button secondary hidden" id="cancel-review">取消任务</button>
+              <button class="button secondary hidden" id="resume-review">重试未完成工作</button>
+              <button class="button secondary hidden" id="download-review">导出报告</button>
+            </div>
+            <form id="resume-budget" class="workbench-actions hidden">
+              <label>追加 Token <input name="additional_tokens" type="number" min="1" max="1000000" required value="32000"></label>
+              <button class="button" type="submit">从断点续跑</button>
             </form>
-            <pre id="task-report">请选择一个已完成的任务。</pre>
+            <div id="task-coverage"></div>
+            <div id="fix-result" class="hidden workbench-progress" role="status"></div>
+            <div id="review-workspace" class="review-workspace hidden">
+              <aside class="review-navigator" aria-label="文件与发现">
+                <details open><summary>变更文件 <span id="diff-file-count"></span></summary><div id="diff-files" class="diff-files"></div></details>
+                <div class="finding-filters"><label>严重级别<select id="finding-severity"><option value="">全部</option><option value="critical">严重</option><option value="high">高</option><option value="medium">中</option><option value="low">低</option></select></label></div>
+                <div id="finding-list" aria-label="发现列表"></div>
+              </aside>
+              <section class="diff-pane" aria-labelledby="diff-title">
+                <div class="diff-bar"><h4 id="diff-title">代码变更</h4><div class="diff-pagination"><button class="button secondary" id="diff-prev" type="button" disabled>上页</button><button class="button secondary" id="diff-next" type="button" disabled>下页</button></div></div>
+                <p id="diff-status" class="muted" role="status">选择文件或发现查看代码。</p>
+                <div id="diff-code" class="diff-code" tabindex="0" aria-label="代码变更，旧行号和新行号"></div>
+              </section>
+            </div>
+            <div id="task-report" class="workbench-report"></div>
             <section class="feedback-panel hidden" id="feedback-panel" aria-labelledby="feedback-title">
               <div class="feedback-head">
                 <div>
@@ -284,6 +310,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/assets/app.js?v=20260805.6"></script>
+  <script src="/assets/app.js?v=20261209.1"></script>
 </body>
 </html>

@@ -820,3 +820,55 @@ textarea { min-height: 150px; resize: vertical; font: 11px/1.7 "Cascadia Code", 
     transition-duration: .01ms !important;
   }
 }
+
+.workbench-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; margin-block: .85rem; }
+.workbench-actions > label { flex: 0 1 15rem; }
+.workbench-progress { border: 1px solid var(--line); border-radius: var(--radius-control); padding: .65rem .85rem; background: var(--surface-soft); overflow-wrap: anywhere; }
+.workbench-list { padding-left: 1.35rem; overflow-wrap: anywhere; }
+.workbench-list li { margin: .45rem 0; }
+.workbench-report { margin-top: 1rem; }
+.finding-detail { padding-block: .65rem; border-bottom: 1px solid var(--line); }
+.finding-detail small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.report-panel details { margin-block: .55rem; }
+.report-panel summary { cursor: pointer; }
+.state-paused_budget { color: var(--amber); }
+.task-list-panel, .report-panel, .review-workspace > * { min-width: 0; }
+.task-list-panel .field-row { gap: .5rem; }
+.task-pages { justify-content: space-between; font-variant-numeric: tabular-nums; }
+.task-links { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; color: var(--muted); font-size: .875rem; }
+.task-links a, #fix-result a { color: var(--accent-bright); }
+.task-links ul { margin-block: .4rem; padding-inline-start: 1.1rem; }
+.review-workspace { display: grid; grid-template-columns: minmax(10rem, .8fr) minmax(0, 1.9fr); border: 1px solid var(--line); border-radius: var(--radius-control); margin-block: 1rem; }
+.review-navigator { padding: .75rem; border-inline-end: 1px solid var(--line); }
+.diff-files { max-height: 13rem; overflow: auto; }
+.diff-files summary { overflow-wrap: anywhere; color: var(--muted); font-size: .85rem; }
+.code-file, .finding-row { display: flex; justify-content: space-between; align-items: flex-start; gap: .4rem; width: 100%; border: 1px solid transparent; border-radius: .35rem; padding: .4rem; background: transparent; color: var(--ink); font: inherit; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
+.code-file small, .finding-row small { display: block; color: var(--muted); font-size: .75rem; }
+.code-file small { white-space: nowrap; }
+.finding-row { flex-direction: column; border-bottom-color: var(--line); }
+.code-file:hover, .finding-row:hover { background: var(--surface-hover); }
+.code-file[aria-current="true"], .finding-row[aria-current="true"], .task-row[aria-current="true"] { border-color: var(--accent-line); background: var(--accent-soft); }
+.finding-filters { display: grid; gap: .4rem; margin-block: .8rem; }
+.diff-pane { min-width: 0; }
+.diff-bar { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .6rem; flex-wrap: wrap; }
+.diff-bar h4 { margin: 0; overflow-wrap: anywhere; }
+.diff-pagination { display: flex; gap: .35rem; }
+#diff-status { padding-inline: .6rem; }
+.diff-code { position: relative; overflow: auto; max-height: 36rem; min-height: 8rem; font-family: ui-monospace, Consolas, monospace; font-size: .8rem; tab-size: 4; }
+.diff-columns, .diff-line { display: grid; grid-template-columns: 3.1rem 3.1rem minmax(max-content, 1fr); min-width: max-content; line-height: 1.65; }
+.diff-columns { position: sticky; inset-block-start: 0; z-index: 1; background: var(--surface-raised); font-weight: 600; }
+.diff-columns > *, .diff-line > * { padding-inline: .4rem; }
+.diff-line span { text-align: end; color: var(--muted); user-select: none; }
+.diff-line code { white-space: pre; color: var(--ink); }
+.diff-added { background: color-mix(in srgb, var(--green) 12%, var(--surface)); }
+.diff-removed { background: color-mix(in srgb, var(--red) 12%, var(--surface)); }
+.diff-anchor { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+@media (max-width: 760px) {
+  .review-workspace { grid-template-columns: minmax(0, 1fr); }
+  .review-navigator { border-inline-end: 0; border-block-end: 1px solid var(--line); }
+  .finding-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .diff-code { max-height: 24rem; }
+}
+
+#view-tasks .tasks-layout { grid-template-columns: minmax(230px, .55fr) minmax(0, 1.45fr); }
+@media (max-width: 960px) { #view-tasks .tasks-layout { grid-template-columns: minmax(0, 1fr); } }

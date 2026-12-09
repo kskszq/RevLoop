@@ -8,17 +8,19 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from .models import ReviewReport, TaskState, TraceEvent
+from .workbench_store import WorkbenchStore
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-class TaskStore:
+class TaskStore(WorkbenchStore):
     def __init__(self, path: str):
         self.path = path
         self._lock = threading.Lock()
         self._init()
+        self.init_workbench()
 
     @contextmanager
     def _connect(self):

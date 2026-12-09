@@ -11,9 +11,12 @@ from typing import Any, Dict, Optional
 
 from .models import ReviewReport, TaskState, TraceEvent
 from .store import utc_now
+from .workbench_store import WorkbenchStore
 
 
-class PostgresTaskStore:
+class PostgresTaskStore(WorkbenchStore):
+    workbench_postgres = True
+
     def __init__(self, url: str):
         try:
             import psycopg
@@ -24,6 +27,7 @@ class PostgresTaskStore:
         self.dict_row = dict_row
         self.url = url
         self._init()
+        self.init_workbench()
 
     def _connect(self):
         return self.psycopg.connect(self.url, row_factory=self.dict_row)

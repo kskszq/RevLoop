@@ -31,6 +31,7 @@ from .store import utc_now
 from .task_queue import PermanentTaskError, TaskQueue
 from .rollout import ReleaseManager
 from .verifier import RepairVerifier
+from .workbench import ReviewWorkbench
 
 
 class ReviewService:
@@ -78,6 +79,7 @@ class ReviewService:
         )
         self.reviewer = self._build_agentic_reviewer()
         self.batch_review = BatchReview(self.store, self._batch_reviewer, settings.review_task_token_budget)
+        self.workbench = ReviewWorkbench(self)
         self.harness = ReviewHarness(
             self.store, self.reviewer, settings.max_steps, settings.timeout_seconds,
             observability=self.observability,
@@ -548,6 +550,7 @@ class ReviewService:
             self.github_client_for_installation(installation_id),
             task["repository"], task["pull_request"], task["report"],
         )
+        self.store.save_checkpoint(task_id, "workbench-fix", result)
         metrics.inc("fix_runs_total")
         return result
 

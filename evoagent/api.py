@@ -24,6 +24,7 @@ FIX = re.compile(r"^/v1/tasks/([0-9a-f-]+)/fix$")
 FEEDBACK = re.compile(r"^/v1/tasks/([0-9a-f-]+)/feedback$")
 CANCEL = re.compile(r"^/v1/tasks/([0-9a-f-]+)/cancel$")
 RESUME = re.compile(r"^/v1/tasks/([0-9a-f-]+)/resume$")
+TASK_WORKBENCH = re.compile(r"^/v1/tasks/([0-9a-f-]+)/(progress|workbench|diff)$")
 ROLLBACK = re.compile(r"^/v1/skills/([A-Za-z0-9_-]+)/versions/(\d+)/activate$")
 SKILL_ARTIFACT_VERSIONS = re.compile(r"^/v1/skill-evolution/([a-z0-9_-]+)/versions$")
 SKILL_ARTIFACT_ACTIVATE = re.compile(
@@ -165,8 +166,19 @@ class ApiHandler(BaseHTTPRequestHandler):
                                   "taxonomy": public_taxonomy()})
             return
         if path == "/api/tasks":
-            self._send_json(200, {"tasks": self.service.store.list_tasks(
-                int(query.get("limit", [50])[0]), principal.tenant_id)})
+            try:
+                if {"repository", "pull_request", "state", "page"} & query.keys():
+                    pr = query.get("pull_request", [""])[0]
+                    result = self.service.workbench.tasks(
+                        principal.tenant_id, query.get("repository", [""])[0], int(pr) if pr else None,
+                        query.get("state", [""])[0], int(query.get("page", [1])[0]),
+                    )
+                else:
+                    result = {"tasks": self.service.store.list_tasks(int(query.get("limit", [50])[0]), principal.tenant_id)}
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            self._send_json(200, result)
             return
         if path == "/api/skills":
             self._send_json(200, {
@@ -276,6 +288,27 @@ class ApiHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         report_match = REPORT.match(path)
+        workbench_match = TASK_WORKBENCH.match(path)
+        if workbench_match:
+            workbench = self.service.workbench
+            try:
+                task = workbench.header(workbench_match[1], principal.tenant_id)
+                section = workbench_match[2]
+                if section == "progress":
+                    result = workbench.progress(task, principal.can("review"), principal.can("fix"))
+                elif section == "workbench":
+                    result = workbench.content(task, principal.can("review"))
+                else:
+                    result = workbench.diff(task, query.get("file", [""])[0], int(query.get("offset", [0])[0]),
+                                            query.get("side", ["new"])[0], int(query.get("line", [0])[0]))
+            except LookupError as exc:
+                self._send_json(404, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            self._send_json(200, result)
+            return
         task_match = TASK.match(path)
         feedback_match = FEEDBACK.match(path)
         if feedback_match:
