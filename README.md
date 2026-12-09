@@ -35,6 +35,11 @@ RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 
 ## 更新记录
 
+### 2026-12-09
+
+- 升级任务中心与 Diff 工作台，支持按仓库、PR 编号和状态筛选，每页显示 20 条任务。
+- 支持复制任务与发现链接。点击发现可打开对应文件并高亮证据行。进度使用独立接口，Diff 按文件分段加载，修复结果单独展示。[cc20950](https://github.com/kskszq/RevLoop/commit/cc2095001ed1c1a12aa5b7bbd15d079188918030)
+
 ### 2026-12-08
 
 - 新增审查任务 Token 预算。模型调用前检查上下文窗口、角色额度和任务剩余额度。任务额度不足时进入 `PAUSED_BUDGET`，追加 Token 后复用已完成批次和检查点。
@@ -64,6 +69,12 @@ RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 分批审查的初始任务额度默认是 64,000 Token，可通过 `EVOAGENT_REVIEW_TASK_TOKEN_BUDGET` 调整。每次调用前预留输入与输出额度，有供应商用量时按实际用量结算。
 
 任务进入 `PAUSED_BUDGET` 后，可在 Web 任务详情追加额度，也可调用 `POST /v1/tasks/{id}/resume`，提交 `{"additional_tokens": 20000}`。续跑复用已完成批次和已保存的审查检查点，任务详情和部分报告仍可查看覆盖进度。
+
+## 任务中心与 Diff 工作台
+
+在 Web 管理台打开「任务中心」，按仓库、PR 编号或状态筛选，再选择任务。点击发现可在 Diff 面板定位证据行，并查看新旧行号。任务和发现均提供可复制的站内链接，接收者仍需具备对应任务的访问权限。
+
+工作台通过独立接口轮询状态、分批进度和 Token 用量，选中文件或发现后才读取该段 Diff。修复分支与验证结果显示在独立区域，审查报告仍可导出为 Markdown。
 
 ## 评测数据
 
@@ -264,6 +275,10 @@ Invoke-RestMethod https://<公网域名>/health
 | `POST` | `/v1/reviews` | 创建同步审查任务 |
 | `POST` | `/v1/reviews?async=true` | 创建异步审查任务 |
 | `GET` | `/v1/tasks/{id}` | 获取状态、轨迹和报告 |
+| `GET` | `/api/tasks?page=1` | 分页列出任务，可选 `repository`、`pull_request`、`state` |
+| `GET` | `/v1/tasks/{id}/progress` | 获取轻量状态、覆盖进度和预算 |
+| `GET` | `/v1/tasks/{id}/workbench` | 获取文件列表、发现和独立修复结果 |
+| `GET` | `/v1/tasks/{id}/diff` | 按 `file`、`offset` 或 `side` 与 `line` 加载 Diff |
 | `GET` | `/v1/tasks/{id}/report` | 获取 Markdown 报告 |
 | `GET` | `/v1/tasks/{id}/feedback` | 获取该已完成任务的反馈历史 |
 | `POST` | `/v1/tasks/{id}/fix` | 创建自动修复分支和提交 |
