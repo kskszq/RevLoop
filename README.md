@@ -2,6 +2,14 @@
 
 RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 
+## 界面预览
+
+<p align="center">
+  <img src="./docs/screenshots/overview.png" alt="RevLoop 运行总览" width="900">
+</p>
+
+> 更多完整端到端运行效果（PR 提交、多 Agent 协同审查与运行时间线、证据溯源与采纳、漏报反馈回流、演进实验室双集回放门禁与激活上线、新 PR 精准拦截同类缺陷），请查看完整图文说明：**[功能效果与闭环演示（docs/showcase.md）](./docs/showcase.md)**。
+
 ## 架构
 
 <a href="./docs/evoagent-architecture.png"><img src="./docs/evoagent-architecture.png" alt="RevLoop 系统架构图" width="100%"></a>

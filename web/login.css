@@ -1,3 +1,4 @@
+/* 登录遮罩：极简居中卡片 */
 .login-overlay {
   position: fixed;
   inset: 0;
@@ -5,59 +6,61 @@
   display: grid;
   place-items: center;
   padding: 16px;
-  background: rgba(7, 8, 10, .88);
-  backdrop-filter: blur(14px);
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
+  backdrop-filter: blur(12px);
 }
 
 .login-card {
-  width: min(430px, calc(100vw - 32px));
-  padding: 34px;
-  border: 1px solid var(--line-strong);
+  width: min(396px, calc(100vw - 32px));
+  padding: 32px;
+  border: 1px solid var(--line);
   border-radius: var(--radius-panel);
-  background: #14181e;
-  box-shadow: 0 30px 100px rgba(0, 0, 0, .52);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
 }
 
 .login-brand {
   display: flex;
   align-items: center;
-  gap: 11px;
-  margin-bottom: 34px;
+  gap: 10px;
+  margin-bottom: 24px;
   color: var(--ink);
-  font-size: 16px;
-  font-weight: 720;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -.02em;
 }
 
 .login-brand .brand-mark {
-  width: 38px;
-  height: 38px;
-  flex-basis: 38px;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
 }
 
 .login-card h2 {
-  margin: 0 0 7px;
-  font-size: 28px;
-  letter-spacing: -1px;
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -.02em;
 }
 
 .login-lead {
-  margin: 0 0 25px;
+  margin: 0 0 22px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .login-card .button {
   width: 100%;
-  margin-top: 5px;
+  margin-top: 6px;
 }
 
 .login-error {
   min-height: 18px;
-  margin: 13px 0 0;
-  color: #ffabab;
-  font-size: 11px;
+  margin: 12px 0 0;
+  color: var(--red-ink);
+  font-size: 12px;
 }
 
 @media (max-width: 480px) {
-  .login-card { padding: 27px 23px; }
+  .login-card { padding: 24px 20px; }
 }

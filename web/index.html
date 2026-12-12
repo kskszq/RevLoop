@@ -3,313 +3,469 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b0d10">
-  <title>EvoAgent · 智能代码审查控制台</title>
+  <meta name="theme-color" content="#fafafa">
+  <title>EvoAgent · 代码审查控制台</title>
   <meta name="description" content="EvoAgent 多智能体代码审查、自动修复与 Skill 演进控制台">
-  <link rel="stylesheet" href="/assets/app.css?v=20261209.1">
-  <link rel="stylesheet" href="/assets/login.css?v=20260805">
+  <link rel="stylesheet" href="/assets/app.css?v=20261210.1">
+  <link rel="stylesheet" href="/assets/login.css?v=20261210.1">
 </head>
 <body>
   <div class="app-shell">
     <aside class="sidebar" aria-label="主导航">
       <a class="brand" href="#overview" aria-label="EvoAgent 首页">
-        <span class="brand-mark" aria-hidden="true">E</span>
-        <span class="brand-copy">EvoAgent<small>REVIEW CONTROL</small></span>
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5"/><path d="M12 12v9"/><path d="M12 12l8-4.5"/></svg>
+        </span>
+        <span class="brand-copy">EvoAgent<small>Review Console</small></span>
       </a>
 
       <nav class="nav-list">
-        <button class="nav-item active" data-view="overview" data-icon="OV">
+        <button class="nav-item active" data-view="overview" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
           <span>运行总览</span>
         </button>
-        <button class="nav-item" data-view="review" data-icon="RV">
+        <button class="nav-item" data-view="review" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
           <span>发起审查</span>
         </button>
-        <button class="nav-item" data-view="tasks" data-icon="TS">
+        <button class="nav-item" data-view="tasks" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
           <span>任务中心</span>
         </button>
-        <button class="nav-item" data-view="skills" data-icon="SK">
+        <button class="nav-item" data-view="skills" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
           <span>Skills</span>
         </button>
-        <button class="nav-item" data-view="evolution" data-icon="EV">
+        <button class="nav-item" data-view="evolution" type="button">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
           <span>演进实验室</span>
         </button>
       </nav>
 
       <div class="sidebar-foot">
         <span class="live-dot" aria-hidden="true"></span>
-        <span><small>系统状态</small><b id="system-status">正在连接服务</b></span>
+        <span class="foot-meta"><small>运行状态</small><b id="system-status">正在连接服务</b></span>
       </div>
     </aside>
 
     <main>
       <header class="topbar">
-        <h1 id="page-title">运行总览</h1>
+        <div class="topbar-left">
+          <h1 id="page-title">运行总览</h1>
+        </div>
         <div class="top-actions">
-          <button class="refresh-button" id="refresh" aria-label="刷新当前数据">刷新</button>
-          <button class="button secondary hidden" id="logout">退出登录</button>
+          <button class="icon-button" id="theme-toggle" type="button" aria-label="切换浅色/深色主题" title="切换主题">
+            <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+            <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          </button>
+          <button class="refresh-button" id="refresh" type="button" aria-label="刷新当前数据">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg>
+            <span>刷新</span>
+          </button>
+          <button class="button secondary hidden" id="logout" type="button">退出</button>
           <span class="avatar" aria-label="当前用户">EA</span>
         </div>
       </header>
 
-      <section class="view active" id="view-overview" aria-labelledby="page-title">
-        <div class="hero">
-          <div class="hero-copy">
-            <h2>让每一次代码审查，<br><em>都成为系统的经验。</em></h2>
-            <p>Lead 主 Agent 动态委派安全、可靠性与 Critic 从 Agent。Harness 统一管理状态、预算、恢复与版本门禁。</p>
+      <div class="content-wrap">
+        <!-- 运行总览 -->
+        <section class="view active" id="view-overview" aria-labelledby="page-title">
+          <div class="hero">
+            <div class="hero-copy">
+              <span class="hero-badge">Multi-Agent Harness</span>
+              <h2>让每一次代码审查，都成为系统的经验。</h2>
+              <p>Lead 统筹分派安全、可靠性与盲审 Critic 协同取证；Harness 保障断点续跑、预算控制与质量门禁。</p>
+            </div>
             <div class="hero-actions">
-              <button class="button accent" data-jump="review">新建 PR 审查</button>
-              <button class="text-button" data-jump="tasks">查看任务记录</button>
+              <button class="button" data-jump="review" type="button">新建 PR 审查</button>
+              <button class="button secondary" data-jump="tasks" type="button">查看任务记录</button>
             </div>
           </div>
-          <div class="hero-visual" aria-hidden="true">
-            <div class="orbit orbit-one"></div>
-            <div class="orbit orbit-two"></div>
-            <div class="core"><span>E</span><small>HARNESS</small></div>
-            <span class="node node-a">SEC</span>
-            <span class="node node-b">REL</span>
-            <span class="node node-c">LLM</span>
+
+          <div class="stats" id="stats" aria-live="polite">
+            <div class="stat loading"></div><div class="stat loading"></div><div class="stat loading"></div>
+            <div class="stat loading"></div><div class="stat loading"></div><div class="stat loading"></div>
           </div>
-        </div>
 
-        <div class="stats" id="stats" aria-live="polite">
-          <div class="stat loading"></div><div class="stat loading"></div><div class="stat loading"></div>
-          <div class="stat loading"></div><div class="stat loading"></div><div class="stat loading"></div>
-        </div>
-
-        <div class="dashboard-grid">
-          <article class="panel tasks-panel">
-            <div class="panel-head">
-              <h3>最近任务</h3>
-              <button class="link-button" data-jump="tasks">查看全部</button>
-            </div>
-            <div id="recent-tasks" class="task-list">
-              <div class="list-loading"></div><div class="list-loading"></div><div class="list-loading"></div>
-            </div>
-          </article>
-
-          <article class="panel agent-panel">
-            <div class="panel-head">
-              <h3>实际执行链</h3>
-              <span class="status status-online"><i></i>运行中</span>
-            </div>
-            <div class="agent-flow" id="execution-chain">
-              <div class="agent-step is-pending" id="llm-agent-step">
-                <b>--</b><span><strong>读取运行模式</strong><small id="llm-agent-detail">正在读取实际模型配置</small></span>
-                <em id="llm-agent-state">检查中</em>
+          <div class="dashboard-grid">
+            <article class="panel tasks-panel">
+              <div class="panel-head">
+                <h3>最近任务</h3>
+                <button class="link-button" data-jump="tasks" type="button">查看全部 →</button>
               </div>
-            </div>
-          </article>
-        </div>
-      </section>
-
-      <section class="view" id="view-review" aria-labelledby="page-title">
-        <div class="section-heading">
-          <div><h2>提交 Pull Request Diff</h2><p>选择规则、单模型或真实多模型模式，报告会披露实际调用成本。</p></div>
-        </div>
-        <div class="form-layout">
-          <article class="panel form-panel">
-            <form id="review-form">
-              <div class="field-row">
-                <label>仓库地址
-                  <input name="repository" placeholder="owner/repository" autocomplete="off" required>
-                </label>
-                <label>PR 编号 <span class="optional">可选</span>
-                  <input name="pull_request" type="number" min="1" placeholder="例如 42">
-                </label>
+              <div id="recent-tasks" class="task-list">
+                <div class="list-loading"></div><div class="list-loading"></div><div class="list-loading"></div>
               </div>
-              <label>运行模式
-                <select name="mode" id="review-mode">
-                  <option value="agentic">agentic · 四个真实 LLM 角色</option>
+            </article>
+
+            <article class="panel agent-panel">
+              <div class="panel-head">
+                <h3>执行流水线</h3>
+                <span class="status status-online"><i></i>运行中</span>
+              </div>
+              <div class="agent-flow" id="execution-chain">
+                <div class="agent-step is-pending" id="llm-agent-step">
+                  <b>--</b><span><strong>读取运行模式</strong><small id="llm-agent-detail">正在读取实际模型配置</small></span>
+                  <em id="llm-agent-state">检查中</em>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 发起审查 -->
+        <section class="view" id="view-review" aria-labelledby="page-title">
+          <div class="section-heading">
+            <div>
+              <h2>发起 PR 审查</h2>
+              <p>输入 GitHub Pull Request 链接自动导入，或直接粘贴 Unified Diff 提交异步审查。</p>
+            </div>
+          </div>
+          <div class="form-layout">
+            <article class="panel form-panel">
+              <div class="form-head">
+                <h3>提交审查</h3>
+                <div class="segmented" role="tablist" aria-label="变更来源">
+                  <button class="seg-btn active" type="button" data-source="github" role="tab" aria-selected="true">GitHub PR</button>
+                  <button class="seg-btn" type="button" data-source="manual" role="tab" aria-selected="false">手动 Diff</button>
+                </div>
+                <select id="review-source" class="hidden" aria-hidden="true" tabindex="-1">
+                  <option value="github">GitHub PR 链接</option>
+                  <option value="manual">手动提交 Diff</option>
                 </select>
-              </label>
-              <label class="diff-field"><span class="field-label">Unified Diff <span class="field-meta" id="diff-stats" aria-live="polite">0 行，0 字符</span></span>
-                <textarea name="diff" rows="15" spellcheck="false" required placeholder="--- a/app.py&#10;+++ b/app.py&#10;@@ -1 +1 @@&#10;-old_value&#10;+new_value"></textarea>
-              </label>
-              <div class="form-footer">
-                <label class="check"><input name="async" type="checkbox" checked><span>放入异步队列</span></label>
-                <button class="button" type="submit">开始代码审查</button>
               </div>
-            </form>
-          </article>
-          <aside class="panel strategy-panel">
-            <h3>执行策略</h3>
-            <ol>
-              <li><b>01</b><span><strong>解析变更</strong><small>只定位新增代码与新文件行号</small></span></li>
-              <li><b>02</b><span><strong>按模式执行</strong><small>Scanner 或 LLM Agent 依据实际配置运行</small></span></li>
-              <li><b>03</b><span><strong>质量门禁</strong><small>过滤无定位、无修复方案的结论</small></span></li>
-              <li><b>04</b><span><strong>经验沉淀</strong><small>反馈自动进入失败案例库</small></span></li>
-            </ol>
-            <div id="review-result" class="result empty" aria-live="polite">审查结果将在这里显示</div>
-          </aside>
-        </div>
-      </section>
-
-      <section class="view" id="view-tasks" aria-labelledby="page-title">
-        <div class="section-heading">
-          <div><h2>审查任务</h2><p>跟踪任务状态，查看报告并创建安全修复分支。</p></div>
-        </div>
-        <div class="tasks-layout">
-          <article class="panel task-list-panel">
-            <div class="panel-head">
-              <h3>任务列表</h3>
-            </div>
-            <form id="task-filters">
-              <label>仓库<input name="repository" placeholder="owner/repository" maxlength="250"></label>
-              <div class="field-row"><label>PR 编号<input name="pull_request" type="number" min="1"></label>
-                <label>状态<select name="state"><option value="">全部</option><option value="PENDING">等待中</option><option value="PLANNING">规划中</option><option value="EXECUTING">执行中</option><option value="REVIEWING">汇总中</option><option value="PAUSED_BUDGET">预算暂停</option><option value="SUCCESS">已完成</option><option value="FAILED">失败</option><option value="CANCELLED">已取消</option></select></label></div>
-              <div class="workbench-actions"><button class="button secondary" type="submit">筛选</button><button class="button secondary" type="reset">清除</button></div>
-            </form>
-            <div id="all-tasks" class="task-list"><div class="list-loading"></div></div>
-            <nav class="workbench-actions task-pages" aria-label="任务分页"><button class="button secondary" id="task-prev" type="button" disabled>上一页</button><span id="task-page">第 1 页</span><button class="button secondary" id="task-next" type="button" disabled>下一页</button></nav>
-          </article>
-          <article class="panel report-panel">
-            <div class="panel-head">
-              <div><h3 id="task-title">任务报告</h3><div id="task-pr-meta"></div></div>
-              <button class="button danger hidden" id="create-fix">创建修复分支</button>
-            </div>
-            <div id="task-progress" class="workbench-progress" aria-live="polite">选择一个任务查看进度。</div>
-            <div class="workbench-actions">
-              <button class="button secondary hidden" id="cancel-review">取消任务</button>
-              <button class="button secondary hidden" id="resume-review">重试未完成工作</button>
-              <button class="button secondary hidden" id="download-review">导出报告</button>
-            </div>
-            <form id="resume-budget" class="workbench-actions hidden">
-              <label>追加 Token <input name="additional_tokens" type="number" min="1" max="1000000" required value="32000"></label>
-              <button class="button" type="submit">从断点续跑</button>
-            </form>
-            <div id="task-coverage"></div>
-            <div id="fix-result" class="hidden workbench-progress" role="status"></div>
-            <div id="review-workspace" class="review-workspace hidden">
-              <aside class="review-navigator" aria-label="文件与发现">
-                <details open><summary>变更文件 <span id="diff-file-count"></span></summary><div id="diff-files" class="diff-files"></div></details>
-                <div class="finding-filters"><label>严重级别<select id="finding-severity"><option value="">全部</option><option value="critical">严重</option><option value="high">高</option><option value="medium">中</option><option value="low">低</option></select></label></div>
-                <div id="finding-list" aria-label="发现列表"></div>
-              </aside>
-              <section class="diff-pane" aria-labelledby="diff-title">
-                <div class="diff-bar"><h4 id="diff-title">代码变更</h4><div class="diff-pagination"><button class="button secondary" id="diff-prev" type="button" disabled>上页</button><button class="button secondary" id="diff-next" type="button" disabled>下页</button></div></div>
-                <p id="diff-status" class="muted" role="status">选择文件或发现查看代码。</p>
-                <div id="diff-code" class="diff-code" tabindex="0" aria-label="代码变更，旧行号和新行号"></div>
-              </section>
-            </div>
-            <div id="task-report" class="workbench-report"></div>
-            <section class="feedback-panel hidden" id="feedback-panel" aria-labelledby="feedback-title">
-              <div class="feedback-head">
-                <div>
-                  <h3 id="feedback-title">审查反馈</h3>
-                  <p>标记误报、漏报或坏修复；反馈会进入演进实验室的候选评测队列。</p>
-                </div>
-                <span class="feedback-scope">仅本任务</span>
-              </div>
-              <form id="feedback-form">
-                <div class="field-row feedback-fields">
-                  <label>反馈类型
-                    <select name="category" id="feedback-category">
-                      <option value="false_positive">误报</option>
-                      <option value="missed_issue">漏报</option>
-                      <option value="bad_fix">坏修复</option>
-                    </select>
-                  </label>
-                  <label>关联审查结论 <span class="optional">可选</span>
-                    <select name="finding_index" id="feedback-finding">
-                      <option value="">不关联已有结论</option>
-                    </select>
-                  </label>
-                </div>
-                <div class="feedback-missed-fields hidden" id="feedback-missed-fields">
-                  <p>漏报可补充规则和位置，帮助后续候选更准确地学习。</p>
-                  <div class="field-row feedback-location-fields">
-                    <label>规则 ID <span class="optional">可选</span><input name="rule_id" placeholder="例如 SEC-INPUT-VALIDATION"></label>
-                    <label>文件路径 <span class="optional">可选</span><input name="path" placeholder="例如 app/api.py"></label>
-                    <label>行号 <span class="optional">可选</span><input name="line" type="number" min="1" placeholder="42"></label>
-                  </div>
-                </div>
-                <label>说明
-                  <textarea name="note" rows="4" maxlength="2000" required placeholder="说明判断依据、预期行为或修复造成的问题。"></textarea>
+              <form id="github-review-form">
+                <label>GitHub PR 链接
+                  <input name="pr_url" type="url" maxlength="500" placeholder="https://github.com/owner/repo/pull/42" required>
                 </label>
-                <div class="form-footer feedback-footer">
-                  <span class="form-hint" id="feedback-hint">提交后可在本任务和演进实验室查看状态。</span>
-                  <button class="button" type="submit">提交反馈</button>
+                <div class="form-footer">
+                  <span class="form-hint">自动拉取提交 Diff 并创建异步审查任务。</span>
+                  <button class="button" type="submit">导入并审查</button>
                 </div>
               </form>
-              <div id="feedback-result" class="feedback-result" aria-live="polite"></div>
-              <div id="task-feedback-history" class="feedback-history" aria-live="polite"></div>
-            </section>
-          </article>
-        </div>
-      </section>
+              <form id="review-form" class="hidden">
+                <div class="field-row">
+                  <label>仓库地址
+                    <input name="repository" placeholder="owner/repository" autocomplete="off" required>
+                  </label>
+                  <label>PR 编号 <span class="optional">可选</span>
+                    <input name="pull_request" type="number" min="1" placeholder="例如 42">
+                  </label>
+                </div>
+                <label>运行模式
+                  <select name="mode" id="review-mode">
+                    <option value="agentic">agentic · 四角色多智能体协作</option>
+                  </select>
+                </label>
+                <label class="diff-field">
+                  <span class="field-label">Unified Diff <span class="field-meta" id="diff-stats" aria-live="polite">0 行 · 0 字符</span></span>
+                  <textarea name="diff" rows="15" spellcheck="false" required placeholder="--- a/app.py&#10;+++ b/app.py&#10;@@ -1 +1 @@&#10;-old_value&#10;+new_value"></textarea>
+                </label>
+                <div class="form-footer">
+                  <span class="form-hint">支持最大 1 MiB 统一格式 Diff，自动无损分批。</span>
+                  <button class="button" type="submit">开始代码审查</button>
+                </div>
+              </form>
+            </article>
 
-      <section class="view" id="view-skills" aria-labelledby="page-title">
-        <div class="section-heading inline">
-          <div><h2>组件与 Skill 能力</h2><p>区分 LLM Agent、Tool/Scanner 与 Gate，并查看真实模型运行时。</p></div>
-          <button class="button secondary" id="reload-skills">重新扫描 Skills</button>
-        </div>
-        <article class="llm-capability" id="llm-capability" aria-live="polite">
-          <div class="llm-capability-main">
-            <span class="capability-glyph" aria-hidden="true">LLM</span>
-            <div><h3>LLM Review Agent</h3><p id="llm-capability-detail">正在读取模型运行时</p></div>
+            <aside class="panel strategy-panel">
+              <h3>GitHub 回写策略</h3>
+              <p class="muted panel-desc">管理员可按仓库配置。启用后，审查完成后将自动回写摘要或行级评论到对应 PR。</p>
+              <form id="publication-form">
+                <label>仓库
+                  <input name="repository" placeholder="owner/repository" maxlength="250" required>
+                </label>
+                <label>自动回写
+                  <select name="publication">
+                    <option value="off">关闭</option>
+                    <option value="summary">仅摘要</option>
+                    <option value="inline">摘要与行级评论</option>
+                  </select>
+                </label>
+                <div class="workbench-actions">
+                  <button type="button" class="button secondary" id="load-publication">读取配置</button>
+                  <button class="button secondary" type="submit">保存配置</button>
+                </div>
+                <p class="muted" id="publication-result" role="status"></p>
+              </form>
+              <div class="panel-divider"></div>
+              <div class="result-label">提交状态</div>
+              <div id="review-result" class="result empty" aria-live="polite">审查提交状态将显示在这里</div>
+            </aside>
           </div>
-          <div class="capability-runtime">
-            <span class="runtime-status is-pending" id="llm-runtime-status">检查中</span>
-            <strong id="llm-runtime-model">Provider 未知</strong>
+        </section>
+
+        <!-- 任务中心 -->
+        <section class="view" id="view-tasks" aria-labelledby="page-title">
+          <div class="section-heading">
+            <div>
+              <h2>审查任务</h2>
+              <p>跟踪任务状态、查看分批覆盖与代码定位，并可触发沙箱验证的修复分支。</p>
+            </div>
           </div>
-        </article>
-        <div class="section-subhead">
-          <h3>动态 Skills</h3>
-          <span>由注册表加载，可独立版本化</span>
-        </div>
-        <div class="cards" id="skill-list"><div class="skill-card loading"></div><div class="skill-card loading"></div></div>
-      </section>
+          <div class="tasks-layout">
+            <article class="panel task-list-panel">
+              <div class="panel-head">
+                <h3>任务列表</h3>
+              </div>
+              <form id="task-filters" class="filter-form">
+                <label>仓库
+                  <input name="repository" placeholder="owner/repository" maxlength="250">
+                </label>
+                <div class="field-row filter-row">
+                  <label>PR 编号
+                    <input name="pull_request" type="number" min="1" placeholder="#">
+                  </label>
+                  <label>状态
+                    <select name="state">
+                      <option value="">全部</option>
+                      <option value="PENDING">等待中</option>
+                      <option value="PLANNING">规划中</option>
+                      <option value="EXECUTING">执行中</option>
+                      <option value="REVIEWING">汇总中</option>
+                      <option value="PAUSED_BUDGET">预算暂停</option>
+                      <option value="SUCCESS">已完成</option>
+                      <option value="FAILED">失败</option>
+                      <option value="CANCELLED">已取消</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="workbench-actions compact">
+                  <button class="button secondary" type="submit">筛选</button>
+                  <button class="button ghost" type="reset">清除</button>
+                </div>
+              </form>
+              <div id="all-tasks" class="task-list"><div class="list-loading"></div></div>
+              <nav class="workbench-actions task-pages" aria-label="任务分页">
+                <button class="button secondary" id="task-prev" type="button" disabled>上一页</button>
+                <span id="task-page" class="muted">第 1 页</span>
+                <button class="button secondary" id="task-next" type="button" disabled>下一页</button>
+              </nav>
+            </article>
 
-      <section class="view" id="view-evolution" aria-labelledby="page-title">
-        <div class="section-heading inline">
-          <div><h2>演进实验室</h2><p>将已提交的审查反馈转换为候选提示词，再用独立回放评测决定能否激活。</p></div>
-          <button class="button secondary" id="auto-evolve">从反馈生成候选</button>
-        </div>
-        <article class="evolution-purpose" aria-label="演进实验室的工作方式">
-          <span><b>01</b>收集任务反馈</span><i aria-hidden="true"></i><span><b>02</b>生成候选提示词</span><i aria-hidden="true"></i><span><b>03</b>回放门禁后激活</span>
-          <p>它不会直接修改线上规则；只有候选在 Validation 提升且 Holdout 不退化时，才会替换当前提示词版本。</p>
-        </article>
-        <article class="panel status-panel">
-          <div class="panel-head"><h3>评测就绪状态</h3><span class="status status-neutral">实时状态</span></div>
-          <pre id="evolution-status">正在读取模型与评测集状态…</pre>
-        </article>
-        <div class="evolution-grid">
-          <article class="panel form-panel">
-            <h3>提交候选提示词</h3>
-            <form id="evolution-form">
-              <label>Skill 名称<input name="skill_name" value="llm-review" required></label>
-              <label>候选提示词<textarea name="prompt" rows="11" required>Review the unified diff. Return JSON findings with severity, fix and test. Report only actionable defects introduced by added lines.</textarea></label>
-              <button class="button" type="submit">运行新旧版本回放评测</button>
-            </form>
-          </article>
-          <article class="panel">
-            <div class="panel-head"><h3>失败案例与评测记录</h3></div>
-            <div id="failure-list"></div>
-            <div id="evolution-result" class="result empty" aria-live="polite">演进结果将在这里显示</div>
-          </article>
-        </div>
-      </section>
+            <article class="panel report-panel">
+              <div class="panel-head">
+                <div class="report-title-group">
+                  <h3 id="task-title">任务报告</h3>
+                  <div id="task-pr-meta"></div>
+                </div>
+                <button class="button danger hidden" id="create-fix" type="button">创建修复分支</button>
+              </div>
+              <div id="task-progress" class="workbench-progress" aria-live="polite">从左侧选择一个任务查看进度与报告。</div>
+              <div class="workbench-actions">
+                <button class="button secondary hidden" id="confirm-review" type="button">接受审查</button>
+                <button class="button secondary hidden" id="cancel-review" type="button">取消任务</button>
+                <button class="button secondary hidden" id="resume-review" type="button">重试未完成工作</button>
+                <button class="button secondary hidden" id="download-review" type="button">导出报告</button>
+              </div>
+              <form id="resume-budget" class="workbench-actions hidden">
+                <label>追加 Token
+                  <input name="additional_tokens" type="number" min="1" max="1000000" required value="32000">
+                </label>
+                <button class="button" type="submit">从断点续跑</button>
+              </form>
+              <div id="task-coverage"></div>
+              <div id="fix-result" class="hidden workbench-progress" role="status"></div>
+              <div id="review-workspace" class="review-workspace hidden">
+                <aside class="review-navigator" aria-label="文件与发现">
+                  <details open>
+                    <summary>变更文件 <span id="diff-file-count"></span></summary>
+                    <div id="diff-files" class="diff-files"></div>
+                  </details>
+                  <div class="finding-filters">
+                    <label>严重级别
+                      <select id="finding-severity">
+                        <option value="">全部</option>
+                        <option value="critical">严重</option>
+                        <option value="high">高</option>
+                        <option value="medium">中</option>
+                        <option value="low">低</option>
+                      </select>
+                    </label>
+                    <label>处理状态
+                      <select id="finding-state">
+                        <option value="">全部</option>
+                        <option value="pending">待处理</option>
+                        <option value="accepted">已采纳</option>
+                        <option value="false_positive">误报</option>
+                        <option value="fixed">已修复</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div id="finding-list" aria-label="发现列表"></div>
+                </aside>
+                <section class="diff-pane" aria-labelledby="diff-title">
+                  <div class="diff-bar">
+                    <h4 id="diff-title">代码变更</h4>
+                    <div class="diff-pagination">
+                      <button class="button secondary" id="diff-prev" type="button" disabled>上页</button>
+                      <button class="button secondary" id="diff-next" type="button" disabled>下页</button>
+                    </div>
+                  </div>
+                  <p id="diff-status" class="muted" role="status">选择文件或发现查看代码。</p>
+                  <div id="diff-code" class="diff-code" tabindex="0" aria-label="代码变更，旧行号和新行号"></div>
+                </section>
+              </div>
+              <div id="task-report" class="workbench-report"></div>
 
+              <section class="feedback-panel hidden" id="feedback-panel" aria-labelledby="feedback-title">
+                <div class="feedback-head">
+                  <div>
+                    <h3 id="feedback-title">审查反馈</h3>
+                    <p>标记误报、漏报或坏修复，反馈将进入演进实验室用于候选评测。</p>
+                  </div>
+                  <span class="feedback-scope">仅本任务</span>
+                </div>
+                <form id="feedback-form">
+                  <div class="field-row feedback-fields">
+                    <label>反馈归属 Skill
+                      <select name="skill_name" id="feedback-skill" required>
+                        <option value="llm-review">llm-review（通用审查）</option>
+                      </select>
+                    </label>
+                    <label>反馈类型
+                      <select name="category" id="feedback-category">
+                        <option value="false_positive">误报</option>
+                        <option value="missed_issue">漏报</option>
+                        <option value="bad_fix">坏修复</option>
+                      </select>
+                    </label>
+                    <label>关联审查结论 <span class="optional">可选</span>
+                      <select name="finding_index" id="feedback-finding">
+                        <option value="">不关联已有结论</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="feedback-missed-fields hidden" id="feedback-missed-fields">
+                    <p>漏报可补充规则和位置，帮助后续候选更准确地学习。</p>
+                    <div class="field-row feedback-location-fields">
+                      <label>规则 ID <span class="optional">可选</span><input name="rule_id" placeholder="例如 SEC-INPUT-VALIDATION"></label>
+                      <label>文件路径 <span class="optional">可选</span><input name="path" placeholder="例如 app/api.py"></label>
+                      <label>行号 <span class="optional">可选</span><input name="line" type="number" min="1" placeholder="42"></label>
+                    </div>
+                  </div>
+                  <label>说明
+                    <textarea name="note" rows="4" maxlength="2000" required placeholder="说明判断依据、预期行为或修复造成的问题。"></textarea>
+                  </label>
+                  <div class="form-footer feedback-footer">
+                    <span class="form-hint" id="feedback-hint">提交后可在本任务和演进实验室查看状态。</span>
+                    <button class="button" type="submit">提交反馈</button>
+                  </div>
+                </form>
+                <div id="feedback-result" class="feedback-result" aria-live="polite"></div>
+                <div id="task-feedback-history" class="feedback-history" aria-live="polite"></div>
+              </section>
+            </article>
+          </div>
+        </section>
+
+        <!-- Skill 注册中心 -->
+        <section class="view" id="view-skills" aria-labelledby="page-title">
+          <div class="section-heading inline">
+            <div>
+              <h2>组件与 Skill 能力</h2>
+              <p>查看真实模型运行时状态，以及动态加载的领域审查 Skill 包。</p>
+            </div>
+            <button class="button secondary" id="reload-skills" type="button">重新扫描 Skills</button>
+          </div>
+          <article class="llm-capability" id="llm-capability" aria-live="polite">
+            <div class="llm-capability-main">
+              <span class="capability-glyph" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a4 4 0 0 0-4 4v2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-2V6a4 4 0 0 0-4-4Z"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/></svg>
+              </span>
+              <div>
+                <h3>LLM Review Agent</h3>
+                <p id="llm-capability-detail">正在读取模型运行时</p>
+              </div>
+            </div>
+            <div class="capability-runtime">
+              <span class="runtime-status is-pending" id="llm-runtime-status">检查中</span>
+              <strong id="llm-runtime-model">Provider 未知</strong>
+            </div>
+          </article>
+          <div class="section-subhead">
+            <h3>动态 Skills</h3>
+            <span>按需路由注入 · 最小工具权限 · 支持独立版本演进</span>
+          </div>
+          <div class="cards" id="skill-list">
+            <div class="skill-card loading"></div><div class="skill-card loading"></div><div class="skill-card loading"></div>
+          </div>
+        </section>
+
+        <!-- 演进实验室 -->
+        <section class="view" id="view-evolution" aria-labelledby="page-title">
+          <div class="section-heading">
+            <div>
+              <h2>Prompt 与 Skill 版本演进</h2>
+              <p>基于回放基准对比候选与基线，通过验证集与保留集门禁后可安全发布或灰度上线。</p>
+            </div>
+          </div>
+          <div class="panel toolbar-panel">
+            <div class="workbench-actions toolbar-row" aria-label="版本类型">
+              <label>类型
+                <select id="version-kind">
+                  <option value="prompt">Prompt</option>
+                  <option value="skill">Skill</option>
+                </select>
+              </label>
+              <label>名称
+                <input id="version-name" value="llm-review" pattern="[a-z0-9_-]+" readonly>
+              </label>
+              <button class="button secondary" id="load-versions" type="button">查看版本</button>
+            </div>
+            <p id="evolution-status" class="muted status-inline" role="status"></p>
+          </div>
+          <div class="evolution-grid">
+            <article class="panel form-panel">
+              <h3>评测候选</h3>
+              <form id="evolution-form">
+                <label>
+                  <span id="version-editor-label">候选 Prompt</span>
+                  <textarea name="prompt" rows="11" spellcheck="false" required placeholder="输入候选 Prompt 或 SKILL.md 内容…"></textarea>
+                </label>
+                <div class="workbench-actions">
+                  <button class="button" type="submit">提交评测</button>
+                  <button class="button secondary" id="auto-evolve" type="button">从反馈生成并评测</button>
+                </div>
+              </form>
+              <p id="evolution-result" class="muted" role="status"></p>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>版本历史</h3></div>
+              <div id="version-history" class="task-list"></div>
+            </article>
+          </div>
+          <article id="version-detail" class="panel status-panel hidden"></article>
+          <section class="panel status-panel" aria-labelledby="job-history-title">
+            <div class="panel-head"><h3 id="job-history-title">评测运行记录</h3></div>
+            <div id="evolution-jobs" class="task-list"></div>
+            <div id="evolution-job-detail" class="muted" role="status"></div>
+          </section>
+        </section>
+      </div>
     </main>
   </div>
 
+  <!-- 登录层 -->
   <div class="login-overlay hidden" id="login-overlay">
     <form class="login-card" id="login-form">
       <div class="login-brand">
-        <span class="brand-mark">E</span>
-        <span>EvoAgent<small>SECURE CONTROL PLANE</small></span>
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5"/><path d="M12 12v9"/><path d="M12 12l8-4.5"/></svg>
+        </span>
+        <span>EvoAgent<small>Secure Control Plane</small></span>
       </div>
       <h2>登录控制台</h2>
-      <p class="login-lead">使用你的工作区凭据继续。</p>
+      <p class="login-lead">输入工作区账号凭据以继续访问。</p>
       <label>用户名<input name="username" autocomplete="username" required></label>
       <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
-      <label>租户 ID <span class="optional">可选</span><input name="tenant_id" placeholder="只有一个租户时可留空"></label>
+      <label>租户 ID <span class="optional">可选</span><input name="tenant_id" placeholder="单租户部署可留空"></label>
       <button class="button" type="submit">安全登录</button>
       <p class="login-error" id="login-error" role="alert"></p>
     </form>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/assets/app.js?v=20261209.1"></script>
+  <script src="/assets/app.js?v=20261209.4"></script>
 </body>
 </html>
