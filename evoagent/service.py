@@ -1,4 +1,5 @@
 import hashlib
+import re
 from copy import copy
 import uuid
 from typing import Any, Dict, Optional
@@ -407,6 +408,14 @@ class ReviewService:
         metrics.inc("reviews_enqueued_total")
         return {"task_id": task_id, "state": "PENDING", "queue": self.queue.backend}
 
+    @staticmethod
+    def _check_review_commit(client, task):
+        live = client.get_pull_request(task["repository"], task["pull_request"])
+        for side in ("head", "base"):
+            sha = task["input"].get(f"{side}_sha")
+            if sha and (live.get(side) or {}).get("sha") != sha:
+                raise PermanentTaskError("The GitHub PR moved to a different commit")
+
     def _process_queued(self, payload: Dict[str, Any]) -> None:
         task_id = payload["task_id"]
         task = self.store.get(task_id)
@@ -420,7 +429,12 @@ class ReviewService:
                 if payload.get("installation_id") else self.github
             )
             client.ensure_repository_access(payload["repository"])
+            expected = task["input"].get("head_sha")
+            if expected:
+                self._check_review_commit(client, task)
             diff = client.fetch_diff(payload["diff_url"])
+            if expected:
+                self._check_review_commit(client, task)
             self._validate_review(payload["repository"], diff)
             encoded = diff.encode("utf-8")
             self.store.save_task_payload(task_id, diff)
@@ -507,9 +521,15 @@ class ReviewService:
         if not repository or not isinstance(number, int) or not diff_url:
             raise ValueError("invalid GitHub pull_request payload")
         self._authorize_repository(tenant_id, repository)
+        head = (pull.get("head") or {}).get("sha")
+        base = (pull.get("base") or {}).get("sha")
+        commits = {}
+        if all(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (head, base)):
+            commits = {"head_sha": head, "base_sha": base}
+            diff_url = f"https://api.github.com/repos/{repository}/pulls/{number}"
         task_id = self._create_deferred_task(
             repository, number, "github-webhook", tenant_id,
-            {"diff_url": diff_url, "github_issue_url": pull.get("issue_url", ""),
+            {**commits, "diff_url": diff_url, "github_issue_url": pull.get("issue_url", ""),
              "installation_id": installation_id},
         )
         self.queue.submit({
@@ -630,6 +650,26 @@ class ReviewService:
             if task["state"] == "PAUSED_BUDGET":
                 self.store.cancel(task_id, self.batch_review._event(task, TaskState.CANCELLED, "Review cancelled"))
         return requested
+
+    def accept_review(self, task_id, tenant_id, actor, revision):
+        task = self.store.get(task_id, tenant_id)
+        if not task:
+            raise ValueError("task not found")
+        self._authorize_repository(tenant_id, task["repository"])
+        with self.store.review_lock(task_id) as acquired:
+            if not acquired:
+                raise ReviewConflict("The review is still running")
+            task = self.batch_review.details(self.store.get(task_id, tenant_id), True)
+            if not revision or revision != task.get("report_revision"):
+                raise ReviewConflict("Open the latest completed report before confirming")
+            if task.get("confirmation"):
+                return task["confirmation"]
+            if not task.get("actions", {}).get("accept"):
+                raise ReviewConflict("Only completed reports with full text coverage can be confirmed")
+            confirmation = {"report_revision": revision, "actor": actor, "accepted_at": utc_now()}
+            self.store.save_checkpoint(task_id, "review-v2-confirmation", confirmation)
+            self.store.audit(tenant_id, actor, "review.accept", task_id, {"report_revision": revision})
+            return confirmation
 
     def _authorize_repository(self, tenant_id: str, repository: str) -> None:
         if not self.store.repository_allowed(tenant_id, repository):

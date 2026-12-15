@@ -24,6 +24,8 @@ FIX = re.compile(r"^/v1/tasks/([0-9a-f-]+)/fix$")
 FEEDBACK = re.compile(r"^/v1/tasks/([0-9a-f-]+)/feedback$")
 CANCEL = re.compile(r"^/v1/tasks/([0-9a-f-]+)/cancel$")
 RESUME = re.compile(r"^/v1/tasks/([0-9a-f-]+)/resume$")
+ACCEPT = re.compile(r"^/v1/tasks/([0-9a-f-]+)/accept$")
+FINDING = re.compile(r"^/v1/tasks/([0-9a-f-]+)/findings/([0-9a-f]{32})$")
 TASK_WORKBENCH = re.compile(r"^/v1/tasks/([0-9a-f-]+)/(progress|workbench|diff)$")
 ROLLBACK = re.compile(r"^/v1/skills/([A-Za-z0-9_-]+)/versions/(\d+)/activate$")
 SKILL_ARTIFACT_VERSIONS = re.compile(r"^/v1/skill-evolution/([a-z0-9_-]+)/versions$")
@@ -469,6 +471,28 @@ class ApiHandler(BaseHTTPRequestHandler):
                     principal.tenant_id, principal.username, "task.cancel", match.group(1)
                 )
                 self._send_json(202 if ok else 404, {"cancel_requested": ok})
+                return
+            match = FINDING.match(path)
+            if match:
+                principal = self._principal("review")
+                payload = self._read_json(body)
+                workbench = self.service.workbench
+                try:
+                    task = workbench.header(match[1], principal.tenant_id)
+                    result = workbench.set_finding(task, match[2], payload.get("state"),
+                                                   payload.get("note", ""), principal.username)
+                except LookupError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                    return
+                self._send_json(200, result)
+                return
+            match = ACCEPT.match(path)
+            if match:
+                principal = self._principal("review")
+                payload = self._read_json(body)
+                result = self.service.accept_review(match[1], principal.tenant_id, principal.username,
+                                                    payload.get("report_revision"))
+                self._send_json(200, {"confirmation": result})
                 return
             match = RESUME.match(path)
             if match:

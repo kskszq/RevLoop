@@ -8,12 +8,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agentic_fake import FakeAgenticClient, enable_agentic_service
-from evoagent.batch_review import BatchReview
+from evoagent.batch_review import BatchReview, ReviewConflict
 from evoagent.config import Settings
 from evoagent.llm import JsonChatClient, ModelResponseError
 from evoagent.report import to_markdown
 from evoagent.review_batches import parse_changes, plan_batches, token_bound
 from evoagent.service import ReviewService
+from evoagent.task_queue import PermanentTaskError
 
 
 DIFF = "--- a/a.py\n+++ b/a.py\n@@ -5 +5 @@\n-old_value\n+new_value\n"
@@ -172,6 +173,9 @@ class BatchedServiceTests(unittest.TestCase):
         task_id = service.store.list_tasks(1)[0]["id"]
         details = service.batch_review.details(service.store.get(task_id))
         self.assertFalse(details["coverage"]["complete"])
+        self.assertFalse(details["actions"]["accept"])
+        with self.assertRaises(ReviewConflict):
+            service.accept_review(task_id, "default", "reviewer", "wrong-revision")
         partial = to_markdown(details["partial_report"])
         self.assertIn("**Reviewed batch", partial)
         self.assertIn("**Unreviewed batch", partial)
@@ -190,6 +194,30 @@ class BatchedServiceTests(unittest.TestCase):
         self.assertEqual("SUCCESS", task["state"], task["error"])
         self.assertFalse(complete_ids & {bid for _, _, bid in calls[before_resume:]})
         self.assertTrue(task["report"]["execution"]["coverage"]["complete"])
+
+        detail = service.batch_review.details(task)
+        self.assertTrue(detail["actions"]["accept"])
+        accepted = service.accept_review(task_id, "default", "reviewer", detail["report_revision"])
+        self.assertEqual(accepted, service.accept_review(task_id, "default", "second", detail["report_revision"]))
+        self.assertEqual("reviewer", accepted["actor"])
+        with self.assertRaises(ValueError):
+            service.accept_review(task_id, "other", "second", detail["report_revision"])
+
+    def test_pr_diff_must_match_both_commits_before_and_after_fetch(self):
+        service = self.create_service()
+        pull = {"head": {"sha": "a" * 40}, "base": {"sha": "b" * 40}, "diff_url": "https://example.invalid"}
+        payload = {"repository": {"full_name": "org/repo"}, "number": 7, "action": "synchronize", "pull_request": pull}
+        for side in ("head", "base"):
+            with self.subTest(side=side), patch.object(service.queue, "submit") as submit, patch.object(service, "github") as github:
+                result = service.handle_github_pull_request(payload, "delivery-" + side, "hash")
+                task_id = result["task_id"]
+                self.assertEqual(pull["head"]["sha"], service.store.get(task_id)["input"]["head_sha"])
+                github.get_pull_request.side_effect = [pull, {**pull, side: {"sha": "c" * 40}}]
+                github.fetch_diff.return_value = DIFF
+                with self.assertRaises(PermanentTaskError):
+                    service._process_queued(submit.call_args.args[0])
+                github.fetch_diff.assert_called_once_with("https://api.github.com/repos/org/repo/pulls/7")
+                self.assertIsNone(service.store.get_task_payload(task_id))
 
     def test_budget_pause_resumes_without_repeating_completed_batches(self):
         service = self.create_service(review_task_token_budget=6200)

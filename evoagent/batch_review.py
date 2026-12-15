@@ -37,6 +37,10 @@ def checkpoint(checkpoints, name):
     return (checkpoints.get(name) or {}).get("state") or {}
 
 
+def report_revision(report):
+    return hashlib.sha256(json.dumps(report, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
 class BatchStore:
     """Scope the existing agent checkpoints to one batch on the parent task."""
 
@@ -369,7 +373,8 @@ class BatchReview:
                                if bid == current.get("id") else "pending")
             if bid in done:
                 batch["findings"] = len(done[bid].get("findings", []))
-        return {"complete": bool(plan) and len(done) == len(batches), "completed": len(done),
+        complete = bool(plan) and len(done) == len(batches) and {batch["id"] for batch in batches} == done.keys()
+        return {"complete": complete, "completed": len(done),
                 "total": len(batches), "batches": batches, "metadata": plan.get("metadata", [])}
 
     @staticmethod
@@ -421,15 +426,23 @@ class BatchReview:
         done = self._completed(saved)
         current = checkpoint(saved, "review-v2-current")
         meter = checkpoint(saved, METER)
+        coverage = self.coverage(done, plan, current)
+        confirmation = checkpoint(saved, "review-v2-confirmation") or None
         details = {
             **task,
-            "coverage": self.coverage(done, plan, current),
+            "coverage": coverage,
+            "confirmation": confirmation,
             "budget": {"limit": self._task_budget(task, checkpoint(saved, SNAPSHOT)), **meter},
             "error_code": current.get("error_code"),
-            "actions": {"resume": may_review and task["state"] in {"FAILED", "PAUSED_BUDGET"}
-                        and not task["cancel_requested"]},
+            "actions": {
+                "accept": may_review and task["state"] == "SUCCESS" and task.get("report") is not None
+                          and coverage["complete"] and coverage["total"] > 0 and not confirmation,
+                "resume": may_review and task["state"] in {"FAILED", "PAUSED_BUDGET"} and not task["cancel_requested"],
+            },
         }
-        if plan and not task.get("report"):
+        if task.get("report") is not None:
+            details["report_revision"] = report_revision(task["report"])
+        elif plan:
             partial = self.build_report(
                 task, done, plan,
                 checkpoint(saved, "review-v2-overview"), meter=meter,

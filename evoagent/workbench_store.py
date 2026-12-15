@@ -10,6 +10,9 @@ class WorkbenchStore:
         with self._connect() as conn:
             for statement in (
                 "CREATE INDEX IF NOT EXISTS idx_workbench_tasks ON tasks(tenant_id,created_at,id)",
+                "CREATE TABLE IF NOT EXISTS finding_dispositions (tenant_id TEXT NOT NULL, scope TEXT NOT NULL, "
+                "finding_key TEXT NOT NULL, state TEXT NOT NULL, actor TEXT NOT NULL, note TEXT NOT NULL, "
+                "updated_at TEXT NOT NULL, PRIMARY KEY(tenant_id,scope,finding_key))",
             ):
                 conn.execute(statement)
 
@@ -92,3 +95,17 @@ class WorkbenchStore:
         rows = self._wb_select(f"SELECT {expression} AS phase FROM checkpoints WHERE task_id=? AND node=?",
                                [task_id, f"review-v2-batch-{batch_id}:agentic-lead-session"])
         return rows[0]["phase"] if rows else None
+
+    def finding_dispositions(self, tenant_id, scopes):
+        placeholders = ",".join("?" for _ in scopes)
+        return {(row["scope"], row["finding_key"]): row for row in self._wb_select(
+            "SELECT scope,finding_key,state,actor,note,updated_at FROM finding_dispositions "
+            f"WHERE tenant_id=? AND scope IN ({placeholders})", [tenant_id, *scopes],
+        )}
+
+    def save_finding_disposition(self, tenant_id, scope, key, state, actor, note, updated_at):
+        with self._connect() as conn:
+            conn.execute(self._wb_sql(
+                "INSERT INTO finding_dispositions VALUES (?,?,?,?,?,?,?) ON CONFLICT(tenant_id,scope,finding_key) "
+                "DO UPDATE SET state=excluded.state,actor=excluded.actor,note=excluded.note,updated_at=excluded.updated_at"
+            ), (tenant_id, scope, key, state, actor, note, updated_at))

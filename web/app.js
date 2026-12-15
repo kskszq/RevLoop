@@ -392,7 +392,7 @@ function renderTaskProgress(task) {
   if (coverage) details.push(coverage.total ? `${coverage.completed} / ${coverage.total} 批已审` : coverage.complete ? "无可审查文本" : "等待分批计划");
   else details.push("历史任务，未记录分批覆盖");
   if (meter) details.push(`${Number(meter.charged_tokens || 0).toLocaleString()} / ${Number(meter.limit).toLocaleString()} Token`);
-  if (task.confirmation) details.push(`已由 ${task.confirmation.actor} 于 ${formatTime(task.confirmation.accepted_at)} 确认`);
+  if (task.confirmation) details.push(`已由 ${task.confirmation.actor} 于 ${formatTime(task.confirmation.accepted_at)} 确认 · 报告版本 ${task.confirmation.report_revision.slice(0, 12)}`);
   const errorHints = { invalid_action: "模型返回了不支持的动作，可重试本批。", invalid_action_payload: "模型返回缺少必要字段，可重试本批。",
     empty_model_content: "模型返回空内容，可重试本批。", invalid_model_json: "模型内容不是有效 JSON，可重试本批。",
     output_truncated: "模型输出被截断，可重试本批。", input_budget: "请求超出角色输入预算，需要检查模型与角色额度。" };
@@ -404,7 +404,7 @@ function renderTaskProgress(task) {
   const text = details.join(" · ");
   if (progress.textContent !== text) progress.textContent = text;
 
-  $("#confirm-review").classList.toggle("hidden", !task.actions?.accept);
+  $("#confirm-review").classList.toggle("hidden", !task.actions?.accept || !task.report_revision);
   $("#cancel-review").classList.toggle("hidden", !task.actions?.cancel);
   $("#resume-review").classList.toggle("hidden", !task.actions?.resume || task.state === "PAUSED_BUDGET");
   $("#resume-budget").classList.toggle("hidden", !task.actions?.resume || task.state !== "PAUSED_BUDGET");
@@ -420,8 +420,8 @@ function renderTaskProgress(task) {
   renderStable($("#task-coverage"), `
     ${task.versions?.model ? `<p class="muted">${escapeHtml(task.versions.model)} · Prompt ${escapeHtml(task.versions.prompt_version ?? "内置")}${Object.keys(task.versions.skill_versions || {}).length ? ` · ${Object.keys(task.versions.skill_versions).length} 个 Skill 已固定` : ""}</p>` : ""}
     ${batches.length ? `<details><summary>查看批次与未审范围</summary><ol class="workbench-list">${batches.map((batch) => `
-      <li><details><summary>批次 ${escapeHtml(batch.id)} · ${batchLabels[batch.status] || escapeHtml(batch.status)} · ${escapeHtml(batch.files.join("、"))}</summary>
-      <ul>${batch.ranges.map((range) => `<li>${escapeHtml(range.path)} · ${range.side === "old" ? "旧" : "新"} ${range.start}${range.end === range.start ? "" : `–${range.end}`}${range.offset ? ` · 偏移 ${range.offset}` : ""}</li>`).join("")}</ul></details></li>`).join("")}</ol></details>` : ""}
+      <li><details><summary>批次 ${escapeHtml(batch.id)} · ${batchLabels[batch.status] || escapeHtml(batch.status)} · ${escapeHtml((batch.files || []).join("、"))}</summary>
+      <ul>${(batch.ranges || []).map((range) => `<li>${escapeHtml(range.path)} · ${range.side === "old" ? "旧" : "新"} ${range.start}${range.end === range.start ? "" : `–${range.end}`}${range.offset ? ` · 偏移 ${range.offset}` : ""}</li>`).join("")}</ul></details></li>`).join("")}</ol></details>` : ""}
     ${fullCoverage?.metadata?.length ? `<details><summary>文件元信息及非文本变更</summary><ul>${fullCoverage.metadata.map((item) => `<li>${escapeHtml(item.detail || `${item.path} (${item.kind})`)}</li>`).join("")}</ul></details>` : ""}
     ${(task.trace || []).length ? `<details><summary>运行时间线</summary><ol class="workbench-list">${task.trace.map((event) => `<li>${escapeHtml(formatTime(event.created_at))} · ${escapeHtml(event.message)}</li>`).join("")}</ol></details>` : ""}
     ${runningStates.has(task.state) && coverage?.completed > (fullCoverage?.completed || 0) ? '<button class="button secondary" type="button" data-load-partial>载入最新部分结果</button>' : ""}`);
@@ -554,8 +554,12 @@ function renderFindingDetail(task, finding) {
     const button = event.submitter;
     setButtonBusy(button, true, "正在保存…");
     try {
-      await postJson(`/v1/tasks/${task.id}/findings/${finding.id}`, Object.fromEntries(new FormData(event.currentTarget)));
-      if (selectedTask === task.id) await refreshTask(task.id, true);
+      const decision = Object.fromEntries(new FormData(event.currentTarget));
+      await postJson(`/v1/tasks/${task.id}/findings/${finding.id}`, decision);
+      if (selectedTask === task.id) {
+        await refreshTask(task.id, true);
+        if (decision.state === "false_positive" && selectedTask === task.id) loadTaskFeedback(task.id);
+      }
     } catch (error) { toast(error.message); }
     finally { setButtonBusy(button, false); }
   });
