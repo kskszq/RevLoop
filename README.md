@@ -43,6 +43,11 @@ RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 
 ## 更新记录
 
+### 2026-12-15
+
+- 新增站内「接受审查」，记录确认人、确认时间和报告版本。每条发现可单独标记为待处理、已采纳、误报或已修复，并填写备注。
+- 同一 PR 跨提交时，仅在证据行能唯一匹配时沿用处理状态。部分审查未再次发现某个问题时，保留其原有状态。[1fccb5b](https://github.com/kskszq/RevLoop/commit/1fccb5b6d767d7aabb9d00e3add487de366c6dfd)
+
 ### 2026-12-09
 
 - 升级任务中心与 Diff 工作台，支持按仓库、PR 编号和状态筛选，每页显示 20 条任务。
@@ -83,6 +88,14 @@ RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 在 Web 管理台打开「任务中心」，按仓库、PR 编号或状态筛选，再选择任务。点击发现可在 Diff 面板定位证据行，并查看新旧行号。任务和发现均提供可复制的站内链接，接收者仍需具备对应任务的访问权限。
 
 工作台通过独立接口轮询状态、分批进度和 Token 用量，选中文件或发现后才读取该段 Diff。修复分支与验证结果显示在独立区域，审查报告仍可导出为 Markdown。
+
+### 报告确认与逐条处理
+
+审查成功且所有文本批次都已完成后，有审查权限的用户可以点击「接受审查」。重复确认同一版本会保留首次确认记录。该操作只在站内生效，不会批准 GitHub PR，也不会批量采纳发现。
+
+点击一条发现，选择处理状态，填写可选备注后点击「保存状态」。工作台会显示处理人和时间。将状态改为「误报」时，系统会把这条发现加入反馈历史。
+
+对于已核对提交版本的 GitHub PR，系统按租户、仓库和 PR 隔离处理记录。文件路径、Diff 新旧侧、规则和证据行内容一致且匹配唯一时，即使行号变化也会沿用状态。手动提交的 Diff、证据不足或重复的代码行只保留当前任务内的处理记录。
 
 ## 评测数据
 
@@ -289,6 +302,8 @@ Invoke-RestMethod https://<公网域名>/health
 | `GET` | `/v1/tasks/{id}/diff` | 按 `file`、`offset` 或 `side` 与 `line` 加载 Diff |
 | `GET` | `/v1/tasks/{id}/report` | 获取 Markdown 报告 |
 | `GET` | `/v1/tasks/{id}/feedback` | 获取该已完成任务的反馈历史 |
+| `POST` | `/v1/tasks/{id}/accept` | 提交工作台返回的 `report_revision` 确认报告，版本过期或覆盖不完整时返回 409 |
+| `POST` | `/v1/tasks/{id}/findings/{finding_id}` | 提交 `state`（`pending`、`accepted`、`false_positive`、`fixed`）和可选的 `note` |
 | `POST` | `/v1/tasks/{id}/fix` | 创建自动修复分支和提交 |
 | `POST` | `/v1/tasks/{id}/feedback` | 回流误报、漏报或坏修复 |
 | `POST` | `/v1/tasks/{id}/cancel` | 请求取消任务 |
