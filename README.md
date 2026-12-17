@@ -21,7 +21,7 @@ RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 ## 功能概览
 
 - 审查统一 diff，输出结构化问题、修复建议和测试建议
-- GitHub `pull_request` webhook（`opened`、`reopened`、`synchronize`）
+- 粘贴 GitHub PR 链接导入，或通过 `pull_request` Webhook（`opened`、`reopened`、`synchronize`）触发审查
 - `agentic` 运行模式：Lead、Security、Correctness/Reliability、Critic 多 Agent 协作
 - SQLite 保存任务状态、执行轨迹和最终报告
 - JSON API 与 Markdown 报告
@@ -42,6 +42,11 @@ RevLoop（Review + Evolution Loop）是一个 GitHub PR 代码审查 Agent。
 - OpenTelemetry Trace、Prometheus 指标和持久化告警
 
 ## 更新记录
+
+### 2026-12-17
+
+- 支持粘贴 GitHub PR 链接发起审查。链接导入和 Webhook 共用去重逻辑，同一 PR 的 base 和 head 提交都相同时复用已有任务。
+- 任务详情可跳转到 GitHub PR、查看历史报告并识别旧提交。管理员可按仓库选择关闭回写、仅回写摘要或同时发布行级评论。[ebbf3c1](https://github.com/kskszq/RevLoop/commit/ebbf3c1d0f0467e0c3223f4b5ef0d4b535598121)
 
 ### 2026-12-15
 
@@ -198,6 +203,26 @@ EVOAGENT_LLM_PROVIDER=deepseek
 EVOAGENT_DEEPSEEK_API_KEY=你的真实APIKey
 ```
 
+## GitHub PR 协作
+
+在「发起审查」中选择「GitHub PR」，粘贴 `https://github.com/owner/repo/pull/42`，点击「导入并审查」。也可以粘贴同一 PR 的 `/files` 或 `/commits` 页面链接。非默认租户需要先获得对应仓库的授权。
+
+每次审查都会记录目标分支提交（base）和 PR 分支提交（head）。在同一租户、仓库和 PR 下，任一提交变化都会产生新的审查版本。打开「任务中心」中的任务，点击「查看 GitHub PR」可返回原 PR，展开「提交记录与历史报告」可切换最近 12 个版本。
+
+工作台根据已导入的版本标记旧报告。下载 Diff 前后、回写评论前以及创建修复分支前，系统还会向 GitHub 核对提交。版本不匹配时会停止相应操作，并标记旧提交。
+
+### 按仓库配置回写
+
+管理员在「发起审查」的「GitHub 回写策略」中填写 `owner/repo`，点击「读取配置」，选择回写方式后点击「保存配置」。
+
+| 回写方式 | GitHub 上的效果 |
+| --- | --- |
+| 关闭（`off`） | 只在站内保存审查结果 |
+| 仅摘要（`summary`） | 在 PR 下创建或更新一条评论，显示提交、风险、发现数量和摘要 |
+| 摘要与行级评论（`inline`） | 在摘要之外，每次审查最多发布 12 条可定位到 Diff 新旧行的评论 |
+
+回写失败时，已完成的站内报告仍可查看。重试会复用已有报告，并检查已经发布的评论。
+
 ## GitHub Webhook
 
 项目使用“GitHub 仓库 Webhook + 公网转发 + fine-grained PAT”接收 PR 事件，不需要创建或安装 GitHub App：
@@ -283,7 +308,7 @@ Invoke-RestMethod https://<公网域名>/health
 
 然后新建 PR、重新打开 PR，或向 PR 推送一次提交。在 GitHub 的 **Settings → Webhooks → Recent Deliveries** 中应看到 `/webhooks/github` 返回 `202`；管理台的任务中心随后会出现对应审查任务。如果失败，优先检查公网转发进程是否仍在运行、Payload URL 是否包含 `/webhooks/github`、Secret 是否一致，以及 PAT 是否有目标仓库权限。
 
-默认只在管理台保存结果。只有 `EVOAGENT_AUTO_POST_REVIEW=true` 时才会向 PR 回写评论。
+仓库级配置优先。未单独配置的仓库默认关闭回写，设置 `EVOAGENT_AUTO_POST_REVIEW=true` 后默认仅回写摘要。
 
 自动修复只覆盖可确定安全的规则，例如调试输出、`shell=True` 和硬编码 Python 凭据；结果始终提交到新的 `evoagent/fix-pr-*` 分支，不直接修改源分支。
 
@@ -295,10 +320,13 @@ Invoke-RestMethod https://<公网域名>/health
 | `POST` | `/v1/auth/login` | 登录并获取租户绑定的短期 Bearer Token |
 | `POST` | `/v1/reviews` | 创建同步审查任务 |
 | `POST` | `/v1/reviews?async=true` | 创建异步审查任务 |
+| `POST` | `/v1/reviews/github` | 提交 `pr_url` 导入 PR，返回 `task_id` 和是否复用已有任务的 `duplicate` 字段 |
+| `GET` | `/v1/review-settings?repository=owner/repo` | 管理员读取仓库的回写方式 |
+| `POST` | `/v1/review-settings` | 管理员提交 `repository` 和 `publication`（`off`、`summary` 或 `inline`） |
 | `GET` | `/v1/tasks/{id}` | 获取状态、轨迹和报告 |
 | `GET` | `/api/tasks?page=1` | 分页列出任务，可选 `repository`、`pull_request`、`state` |
-| `GET` | `/v1/tasks/{id}/progress` | 获取轻量状态、覆盖进度和预算 |
-| `GET` | `/v1/tasks/{id}/workbench` | 获取文件列表、发现和独立修复结果 |
+| `GET` | `/v1/tasks/{id}/progress` | 获取轻量状态、覆盖进度、预算、提交版本和回写状态 |
+| `GET` | `/v1/tasks/{id}/workbench` | 获取文件列表、发现、独立修复结果和 PR 历史任务 |
 | `GET` | `/v1/tasks/{id}/diff` | 按 `file`、`offset` 或 `side` 与 `line` 加载 Diff |
 | `GET` | `/v1/tasks/{id}/report` | 获取 Markdown 报告 |
 | `GET` | `/v1/tasks/{id}/feedback` | 获取该已完成任务的反馈历史 |
