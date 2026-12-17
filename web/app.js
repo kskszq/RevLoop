@@ -362,7 +362,12 @@ async function refreshTask(id, forceContent = false) {
       renderFindingList(true);
     }
     if (previous?.state !== progress.state) loadTasks(true);
-    if (runningStates.has(progress.state) || progress.cancel_requested && progress.state === "PAUSED_BUDGET") {
+    const posting = progress.publication?.state === "posting" &&
+      Date.now() - Date.parse(progress.publication.started_at) < 180000;
+    if (posting || (progress.state === "SUCCESS" && previous?.state !== "SUCCESS" && progress.head_sha && !progress.publication?.state)) {
+      // A review can finish while its GitHub summary is still being posted.
+      taskPoll = setTimeout(() => refreshTask(id), 3500);
+    } else if (runningStates.has(progress.state) || progress.cancel_requested && progress.state === "PAUSED_BUDGET") {
       taskPoll = setTimeout(() => refreshTask(id), document.hidden ? 12000 : 2300);
     }
   } catch (error) {
@@ -494,15 +499,22 @@ function renderReviewWorkspace(task) {
   if (!files.length) $("#diff-status").textContent = "尚未取得可显示的 Diff。";
 }
 
+function commitPair(task) {
+  const head = (task.head_sha || "").slice(0, 8);
+  return task.base_sha ? task.base_sha.slice(0, 8) + " → " + head : head;
+}
+
 function renderTaskLinks(task) {
   let publication = "";
+  if (task.publication?.state === "posting") publication = "正在回写 GitHub";
   if (task.publication?.state === "published") publication = `已回写 GitHub${task.publication.policy === "inline" ? ` · ${task.publication.inline_posted || 0} 条行级评论` : ""}`;
+  if (task.publication?.inline_skipped) publication += " · 已跳过 " + Number(task.publication.inline_skipped) + " 条";
   if (task.publication?.state === "failed") publication = "GitHub 回写失败，站内报告仍可查看";
   if (task.stale || task.publication?.state === "stale") publication = "报告对应旧提交";
   const versions = task.history || [];
   renderStable($("#task-pr-meta"), `<div class="task-links">${githubLink(task.github_url, "查看 GitHub PR")}
-    ${task.head_sha ? `<code>${escapeHtml(task.head_sha.slice(0, 8))}</code>` : ""}${publication ? `<span>${escapeHtml(publication)}</span>` : ""}
-    ${versions.length > 1 ? `<details><summary>提交记录</summary><ul>${versions.map((item) => `<li><a href="#tasks/${escapeHtml(item.id)}">${escapeHtml(item.head_sha.slice(0, 8))} · ${escapeHtml(stateLabels[item.state] || item.state)} · ${escapeHtml(formatTime(item.created_at))}</a></li>`).join("")}</ul></details>` : ""}</div>`);
+    ${task.head_sha ? `<code>${escapeHtml(commitPair(task))}</code>` : ""}${publication ? `<span>${escapeHtml(publication)}</span>` : ""}
+    ${versions.length > 1 ? `<details><summary>提交记录与历史报告</summary><ul>${versions.map((item) => `<li><a href="#tasks/${escapeHtml(item.id)}">${escapeHtml(commitPair(item))} · ${escapeHtml(stateLabels[item.state] || item.state)} · ${escapeHtml(formatTime(item.created_at))}</a></li>`).join("")}</ul></details>` : ""}</div>`);
 }
 
 function renderFindingList(openAnchor) {

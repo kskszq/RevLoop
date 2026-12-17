@@ -10,6 +10,9 @@ class WorkbenchStore:
         with self._connect() as conn:
             for statement in (
                 "CREATE INDEX IF NOT EXISTS idx_workbench_tasks ON tasks(tenant_id,created_at,id)",
+                "CREATE INDEX IF NOT EXISTS idx_workbench_pr_tasks ON tasks(tenant_id,repository,pull_request,created_at)",
+                "CREATE TABLE IF NOT EXISTS review_repository_settings (tenant_id TEXT NOT NULL, repository TEXT NOT NULL, "
+                "publication TEXT NOT NULL, PRIMARY KEY(tenant_id,repository))",
                 "CREATE TABLE IF NOT EXISTS finding_dispositions (tenant_id TEXT NOT NULL, scope TEXT NOT NULL, "
                 "finding_key TEXT NOT NULL, state TEXT NOT NULL, actor TEXT NOT NULL, note TEXT NOT NULL, "
                 "updated_at TEXT NOT NULL, PRIMARY KEY(tenant_id,scope,finding_key))",
@@ -71,6 +74,26 @@ class WorkbenchStore:
         row["input"] = row.pop("input_json")
         return row
 
+    def pr_tasks(self, tenant_id, repository, pull_request, limit=12):
+        head = self._wb_text("input_json", "head_sha")
+        base = self._wb_text("input_json", "base_sha")
+        updated = self._wb_text("input_json", "pr_updated_at")
+        return self._wb_select(
+            f"SELECT id,state,{head} AS head_sha,{base} AS base_sha,created_at FROM tasks "
+            f"WHERE tenant_id=? AND lower(repository)=lower(?) AND pull_request=? AND {head} IS NOT NULL "
+            f"ORDER BY COALESCE({updated}, '') DESC,created_at DESC,id DESC LIMIT ?",
+            [tenant_id, repository, pull_request, limit],
+        )
+
+    def pr_snapshot_task(self, tenant_id, repository, pull_request, head_sha, base_sha):
+        head, base = [self._wb_text("input_json", key) for key in ("head_sha", "base_sha")]
+        rows = self._wb_select(
+            "SELECT id,state,repository FROM tasks WHERE tenant_id=? AND lower(repository)=lower(?) AND pull_request=? "
+            f"AND {head}=? AND {base}=? ORDER BY created_at DESC,id DESC LIMIT 1",
+            [tenant_id, repository, pull_request, head_sha, base_sha],
+        )
+        return rows[0] if rows else None
+
     def workbench_checkpoints(self, task_id, names):
         placeholders = ",".join("?" for _ in names)
         return {row["node"]: row["state_json"] for row in self._wb_select(
@@ -109,3 +132,32 @@ class WorkbenchStore:
                 "INSERT INTO finding_dispositions VALUES (?,?,?,?,?,?,?) ON CONFLICT(tenant_id,scope,finding_key) "
                 "DO UPDATE SET state=excluded.state,actor=excluded.actor,note=excluded.note,updated_at=excluded.updated_at"
             ), (tenant_id, scope, key, state, actor, note, updated_at))
+
+    def repository_publication(self, tenant_id, repository):
+        rows = self._wb_select("SELECT publication FROM review_repository_settings WHERE tenant_id=? AND repository=?",
+                               [tenant_id, repository.lower()])
+        return rows[0]["publication"] if rows else None
+
+    def github_repository(self, tenant_id, repository):
+        # Keep existing grant spelling for the case-sensitive authorization checks.
+        rows = self._wb_select(
+            "SELECT repository FROM repository_grants WHERE tenant_id=? AND lower(repository)=? ORDER BY repository",
+            [tenant_id, repository.lower()],
+        )
+        return rows[0]["repository"] if rows else repository.lower()
+
+    def has_repository_grant(self, tenant_id, repository):
+        return bool(self._wb_select("SELECT 1 AS granted FROM repository_grants WHERE tenant_id=? AND repository=?",
+                                    [tenant_id, repository]))
+
+    def save_repository_publication(self, tenant_id, repository, publication):
+        with self._connect() as conn:
+            conn.execute(self._wb_sql(
+                "INSERT INTO review_repository_settings VALUES (?,?,?) ON CONFLICT(tenant_id,repository) "
+                "DO UPDATE SET publication=excluded.publication"
+            ), (tenant_id, repository.lower(), publication))
+
+    def release_unassigned_webhook(self, delivery_id, tenant_id):
+        with self._connect() as conn:
+            conn.execute(self._wb_sql("DELETE FROM webhook_deliveries WHERE delivery_id=? AND tenant_id=? AND task_id IS NULL"),
+                         (delivery_id, tenant_id))

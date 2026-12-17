@@ -51,23 +51,59 @@ class GitHubClient:
     def upsert_comment(self, api_url: str, markdown: str, marker: str) -> None:
         """Update this service's existing review comment instead of creating duplicates."""
         comments_url = api_url.rstrip("/") + "/comments"
-        comments = self._json("GET", comments_url + "?per_page=100")
         body = marker + "\n" + markdown
-        for comment in comments:
-            if marker in str(comment.get("body", "")):
-                self._json("PATCH", comment["url"], {"body": body})
+        for comment in self._comments(comments_url):
+            if str(comment.get("body", "")).splitlines()[:1] == [marker]:
+                if comment.get("body") != body:
+                    endpoint = comments_url.rsplit("/issues/", 1)[0] + "/issues/comments/" + str(int(comment["id"]))
+                    self._json("PATCH", endpoint, {"body": body})
                 return
-        self._json("POST", comments_url, {"body": body})
+        self._request("POST", comments_url, {"body": body}, retry=False)
 
+    def _comments(self, url):
+        page = 1
+        while True:
+            values = self._json("GET", f"{url}?per_page=100&page={page}")
+            yield from values
+            if len(values) < 100:
+                return
+            page += 1
+
+    def publish_inline_findings(self, repository, number, head_sha, findings):
+        url = f"https://api.github.com/repos/{repository}/pulls/{number}/comments"
+        markers = {str(comment.get("body", "")).partition("\n")[0] for comment in self._comments(url)
+                   if comment.get("commit_id") == head_sha}
+        posted, skipped = 0, 0
+        for finding in findings:
+            marker = finding["marker"]
+            if marker in markers:
+                posted += 1
+                continue
+            payload = {**{key: finding[key] for key in ("path", "line", "side")}, "commit_id": head_sha,
+                       "body": marker + "\n" + finding["body"]}
+            try:
+                self._request("POST", url, payload, retry=False)
+            except RuntimeError as exc:
+                if not isinstance(exc.__cause__, urllib.error.HTTPError) or exc.__cause__.code != 422:
+                    raise
+                skipped += 1
+                continue
+            markers.add(marker)
+            posted += 1
+        return {"inline_posted": posted, "inline_skipped": skipped}
+
+    # 复用请求函数并解析 JSON 返回，供仓库资源操作调用。
     def _json(self, method: str, url: str, payload=None):
         return self._request(method, url, payload)
 
+    # 发送 GitHub HTTP 请求，处理响应类型与允许重试的错误。
     def _request(
         self, method: str, url: str, payload=None,
-        accept: str = "application/vnd.github+json", raw: bool = False,
+        accept: str = "application/vnd.github+json", raw: bool = False, retry: bool = True,
     ):
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        for attempt in range(1, self.max_attempts + 1):
+        attempts = self.max_attempts if retry else 1
+        for attempt in range(1, attempts + 1):
             request = urllib.request.Request(
                 url, data=data,
                 headers=dict(self._headers(accept), **{"Content-Type": "application/json"}),
@@ -83,7 +119,7 @@ class GitHubClient:
                 retryable = exc.code in {429, 500, 502, 503, 504}
                 if exc.code == 403 and exc.headers.get("X-RateLimit-Remaining") == "0":
                     retryable = True
-                if not retryable or attempt >= self.max_attempts:
+                if not retryable or attempt >= attempts:
                     detail = exc.read(1000).decode("utf-8", errors="replace")
                     raise RuntimeError(
                         "GitHub API %s %s returned HTTP %d: %s"
@@ -99,7 +135,7 @@ class GitHubClient:
                     delay = min(2 ** (attempt - 1) + random.random(), 10)
                 time.sleep(min(delay, 30))
             except (urllib.error.URLError, TimeoutError) as exc:
-                if attempt >= self.max_attempts:
+                if attempt >= attempts:
                     raise RuntimeError("GitHub API request failed: %s" % exc) from exc
                 time.sleep(min(2 ** (attempt - 1) + random.random(), 10))
 

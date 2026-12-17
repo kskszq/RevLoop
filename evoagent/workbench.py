@@ -64,10 +64,14 @@ class ReviewWorkbench:
         state = task["state"]
         batched = data.get("review_engine") == ENGINE
         saved = self.store.workbench_checkpoints(task["id"], (
-            METER, "review-v2-current", "review-v2-confirmation",
+            METER, "review-v2-current", "review-v2-confirmation", "review-github-posted", "workbench-pr-stale",
         ))
         total, completed = self.store.task_coverage_counts(task["id"]) if batched else (None, 0)
         coverage = {"total": total or 0, "completed": completed, "complete": total is not None and total == completed} if batched else None
+        latest = self.store.pr_tasks(task["tenant_id"], task["repository"], task["pull_request"], 1) if data.get("head_sha") else []
+        publication = saved.get("review-github-posted") or {}
+        stale = bool(saved.get("workbench-pr-stale") or publication.get("state") == "stale" or latest and
+                     (latest[0]["head_sha"], latest[0]["base_sha"]) != (data.get("head_sha"), data.get("base_sha")))
         confirmation = saved.get("review-v2-confirmation")
         error = task["error"] if state == "FAILED" else None
         current = saved.get("review-v2-current") or {}
@@ -77,6 +81,9 @@ class ReviewWorkbench:
         return {
             **{key: task[key] for key in ("id", "repository", "pull_request", "state", "updated_at", "cancel_requested", "has_report")},
             "confirmation": confirmation, "head_sha": data.get("head_sha"),
+            "base_sha": data.get("base_sha"), "stale": stale, "publication": publication,
+            "github_url": (f"https://github.com/{task['repository']}/pull/{task['pull_request']}"
+                           if data.get("head_sha") and task["pull_request"] else None),
             "coverage": coverage, "error": error, "error_code": code, "current": current,
             "budget": {"limit": int(task["task_budget"] if task["task_budget"] is not None
                                     else self.service.settings.review_task_token_budget)
@@ -84,9 +91,9 @@ class ReviewWorkbench:
             "actions": {
                 "review": may_review,
                 "accept": may_review and task["has_report"] and not confirmation and state == "SUCCESS" and bool(total) and total == completed,
-                "resume": may_review and not task["cancel_requested"] and state in {"FAILED", "PAUSED_BUDGET"},
+                "resume": may_review and not task["cancel_requested"] and state in {"FAILED", "PAUSED_BUDGET"} and not stale,
                 "cancel": may_review and not task["cancel_requested"] and state in {"PENDING", "PLANNING", "EXECUTING", "REVIEWING", "PAUSED_BUDGET"},
-                "fix": may_fix and task["has_report"] and task["pull_request"] is not None
+                "fix": may_fix and task["has_report"] and task["pull_request"] is not None and not stale
                        and self.store.repository_allowed(task["tenant_id"], task["repository"], True),
             },
         }
@@ -152,7 +159,8 @@ class ReviewWorkbench:
                 "fix_result": self.store.workbench_checkpoints(task["id"], ("workbench-fix",)).get("workbench-fix"),
                 "coverage": details.get("coverage"), "trace": details.get("trace", []),
                 "files": [{key: value for key, value in file.items() if key not in {"rows", "anchors", "counts"}}
-                          for file in files.values()], "diff_error": diff_error}
+                          for file in files.values()], "diff_error": diff_error,
+                "history": self.store.pr_tasks(task["tenant_id"], task["repository"], task["pull_request"]) if task["input"].get("head_sha") else []}
 
     def diff(self, task, file_id, offset, side, line):
         if side not in {"old", "new"} or line < 0 or offset < 0:

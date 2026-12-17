@@ -1,5 +1,4 @@
 import hashlib
-import re
 from copy import copy
 import uuid
 from typing import Any, Dict, Optional
@@ -14,6 +13,7 @@ from .evolution_v2 import RootCauseEvolutionGenerator
 from .fixer import SafeFixer
 from .patching import SuggestionOnlyFixer, VerifiedPatchFixer
 from .github import GitHubAppAuthenticator, GitHubClient
+from .github_review import GitHubReview
 from .harness import ReviewHarness
 from .metrics import metrics
 from .llm import JsonChatClient
@@ -22,7 +22,6 @@ from .memory import MemoryManager
 from .models import TaskState, TraceEvent
 from .observability import AlertManager, Observability
 from .postgres_store import create_store
-from .report import to_markdown
 from .reviewer import (
     OpenAICompatibleReviewer, ReliabilityRuleReviewer, SecurityRuleReviewer,
 )
@@ -86,6 +85,7 @@ class ReviewService:
             observability=self.observability,
         )
         self.github = GitHubClient(settings.github_token)
+        self.github_review = GitHubReview(self)
         repair_verifier = RepairVerifier(
             settings.repair_test_command, settings.repair_verify_timeout_seconds
         )
@@ -409,6 +409,13 @@ class ReviewService:
         return {"task_id": task_id, "state": "PENDING", "queue": self.queue.backend}
 
     @staticmethod
+    def _review_message(task):
+        return {"task_id": task["id"], "repository": task["repository"], "pull_request": task.get("pull_request"),
+                "tenant_id": task["tenant_id"], "diff_url": task["input"].get("diff_url"),
+                "github_issue_url": task["input"].get("github_issue_url"),
+                "installation_id": task["input"].get("installation_id"), **(task["input"].get("github") or {})}
+
+    @staticmethod
     def _check_review_commit(client, task):
         live = client.get_pull_request(task["repository"], task["pull_request"])
         for side in ("head", "base"):
@@ -422,6 +429,8 @@ class ReviewService:
         if not task:
             raise PermanentTaskError("task record no longer exists")
         tenant_id = payload.get("tenant_id") or task.get("tenant_id") or "default"
+        if task["state"] in {"PAUSED_BUDGET", "CANCELLED"}:
+            return
         diff = self.store.get_task_payload(task_id)
         if diff is None and payload.get("diff_url"):
             client = (
@@ -430,11 +439,15 @@ class ReviewService:
             )
             client.ensure_repository_access(payload["repository"])
             expected = task["input"].get("head_sha")
-            if expected:
-                self._check_review_commit(client, task)
-            diff = client.fetch_diff(payload["diff_url"])
-            if expected:
-                self._check_review_commit(client, task)
+            try:
+                if expected:
+                    self._check_review_commit(client, task)
+                diff = client.fetch_diff(payload["diff_url"])
+                if expected:
+                    self._check_review_commit(client, task)
+            except PermanentTaskError:
+                self.store.save_checkpoint(task_id, "workbench-pr-stale", {"updated_at": utc_now()})
+                raise
             self._validate_review(payload["repository"], diff)
             encoded = diff.encode("utf-8")
             self.store.save_task_payload(task_id, diff)
@@ -454,21 +467,19 @@ class ReviewService:
                 )
             if report is None:
                 return
-            metrics.inc("reviews_total")
-            lane = (task.get("input") or {}).get("release_lane", "stable")
-            self.releases.observe(tenant_id, "llm-review", False, lane)
-            if payload.get("github_issue_url") and self.settings.auto_post_review:
-                client = self.github_client_for_installation(payload.get("installation_id"))
-                client.upsert_comment(
-                    payload["github_issue_url"], to_markdown(report.to_dict()),
-                    "<!-- evoagent-review:%s -->" % task_id,
-                )
+            if task["state"] != "SUCCESS":
+                metrics.inc("reviews_total")
+                lane = task["input"].get("release_lane", "stable")
+                self.releases.observe(tenant_id, "llm-review", False, lane)
         except Exception:
             metrics.inc("reviews_failed_total")
             lane = (task.get("input") or {}).get("release_lane", "stable")
             self.releases.observe(tenant_id, "llm-review", True, lane)
             self.alerts.evaluate(tenant_id)
             raise
+
+        # A failed GitHub write must not count as a failed model review.
+        self.github_review.publish(task, report, payload)
 
     def _on_dead_letter(self, payload: Dict[str, Any], error: str) -> None:
         task_id = payload.get("task_id", "")
@@ -505,43 +516,23 @@ class ReviewService:
             delivery_id, tenant_id, "pull_request", payload_sha256
         ):
             existing = self.store.get_webhook(delivery_id) or {}
-            return {
-                "duplicate": True, "task_id": existing.get("task_id"),
-                "state": "PENDING" if existing.get("task_id") else "ACCEPTED",
-            }
+            header = self.store.task_header(existing["task_id"], tenant_id) if existing.get("task_id") else None
+            return {"duplicate": True, "task_id": header["id"] if header else None,
+                    "state": header["state"] if header else "ACCEPTED"}
         action = payload.get("action")
         if action not in {"opened", "reopened", "synchronize"}:
             self.store.complete_webhook(delivery_id, None)
             return {"ignored": True, "reason": "unsupported pull_request action: %s" % action}
-        self._require_agentic_model()
-        pull = payload.get("pull_request") or {}
-        repository = (payload.get("repository") or {}).get("full_name", "")
-        number = payload.get("number")
-        diff_url = pull.get("diff_url")
-        if not repository or not isinstance(number, int) or not diff_url:
-            raise ValueError("invalid GitHub pull_request payload")
-        self._authorize_repository(tenant_id, repository)
-        head = (pull.get("head") or {}).get("sha")
-        base = (pull.get("base") or {}).get("sha")
-        commits = {}
-        if all(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (head, base)):
-            commits = {"head_sha": head, "base_sha": base}
-            diff_url = f"https://api.github.com/repos/{repository}/pulls/{number}"
-        task_id = self._create_deferred_task(
-            repository, number, "github-webhook", tenant_id,
-            {**commits, "diff_url": diff_url, "github_issue_url": pull.get("issue_url", ""),
-             "installation_id": installation_id},
-        )
-        self.queue.submit({
-            "task_id": task_id, "repository": repository, "pull_request": number,
-            "github_issue_url": pull.get("issue_url", ""),
-            "installation_id": installation_id, "tenant_id": tenant_id,
-            "diff_url": diff_url,
-        }, message_id=task_id)
-        metrics.inc("reviews_enqueued_total")
-        result = {"task_id": task_id, "state": "PENDING", "queue": self.queue.backend}
+        try:
+            self._require_agentic_model()
+            pull = payload.get("pull_request") or {}
+            repository = (payload.get("repository") or {}).get("full_name", "")
+            number = payload.get("number")
+            result = self.github_review.enqueue(repository, number, pull, tenant_id, installation_id, "github-webhook")
+        except Exception:
+            self.store.release_unassigned_webhook(delivery_id, tenant_id)
+            raise
         self.store.complete_webhook(delivery_id, result["task_id"])
-        result["will_post_to_github"] = self.settings.auto_post_review
         return result
 
     def github_client_for_installation(self, installation_id: Optional[int] = None) -> GitHubClient:
@@ -566,10 +557,17 @@ class ReviewService:
         actual_tenant = task.get("tenant_id") or tenant_id or "default"
         if not self.store.repository_allowed(actual_tenant, task["repository"], True):
             raise PermissionError("automatic repair is not enabled for this repository")
-        result = self.fixer.create_fix_commits(
-            self.github_client_for_installation(installation_id),
-            task["repository"], task["pull_request"], task["report"],
-        )
+        report = {**task["report"], "findings": [item for item in task["report"].get("findings", [])
+                                                  if item.get("line_side", "new") == "new"]}
+        github = task["input"].get("github") or task["input"]
+        client = self.github_client_for_installation(installation_id or github.get("installation_id"))
+        if task["input"].get("head_sha"):
+            try:
+                self._check_review_commit(client, task)
+            except PermanentTaskError as exc:
+                self.store.save_checkpoint(task_id, "workbench-pr-stale", {"updated_at": utc_now()})
+                raise ReviewConflict(str(exc)) from exc
+        result = self.fixer.create_fix_commits(client, task["repository"], task["pull_request"], report)
         self.store.save_checkpoint(task_id, "workbench-fix", result)
         metrics.inc("fix_runs_total")
         return result
@@ -602,6 +600,10 @@ class ReviewService:
         self._authorize_repository(task["tenant_id"], task["repository"])
         if task["state"] == "SUCCESS":
             return {"task_id": task_id, "state": "SUCCESS", "report": task["report"]}
+        if task["input"].get("head_sha"):
+            header = self.workbench.header(task_id, task["tenant_id"])
+            if self.workbench.progress(header, True, False)["stale"]:
+                raise ReviewConflict("Open the latest PR review before resuming")
         if self.store.get_task_payload(task_id) is None:
             raise ValueError("task payload is no longer available")
         data = task["input"]
@@ -624,12 +626,7 @@ class ReviewService:
                     event=self.batch_review._event(task, TaskState.PENDING, "Resume queued"),
                 )
         try:
-            self.queue.submit({
-                "task_id": task_id, "repository": task["repository"],
-                "pull_request": task.get("pull_request"), "tenant_id": task["tenant_id"],
-                "github_issue_url": data.get("github_issue_url"),
-                "installation_id": data.get("installation_id"),
-            }, message_id=task_id)
+            self.queue.submit(self._review_message(task), message_id=task_id)
         except Exception:
             if is_batched:
                 with self.store.review_lock(task_id) as acquired:

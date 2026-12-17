@@ -207,7 +207,8 @@ class BatchedServiceTests(unittest.TestCase):
         service = self.create_service()
         pull = {"head": {"sha": "a" * 40}, "base": {"sha": "b" * 40}, "diff_url": "https://example.invalid"}
         payload = {"repository": {"full_name": "org/repo"}, "number": 7, "action": "synchronize", "pull_request": pull}
-        for side in ("head", "base"):
+        for number, side in enumerate(("head", "base"), start=7):
+            payload["number"] = number
             with self.subTest(side=side), patch.object(service.queue, "submit") as submit, patch.object(service, "github") as github:
                 result = service.handle_github_pull_request(payload, "delivery-" + side, "hash")
                 task_id = result["task_id"]
@@ -216,7 +217,9 @@ class BatchedServiceTests(unittest.TestCase):
                 github.fetch_diff.return_value = DIFF
                 with self.assertRaises(PermanentTaskError):
                     service._process_queued(submit.call_args.args[0])
-                github.fetch_diff.assert_called_once_with("https://api.github.com/repos/org/repo/pulls/7")
+                github.fetch_diff.assert_called_once_with(f"https://api.github.com/repos/org/repo/pulls/{number}")
+                header = service.workbench.header(task_id, "default")
+                self.assertTrue(service.workbench.progress(header, True, True)["stale"])
                 self.assertIsNone(service.store.get_task_payload(task_id))
 
     def test_budget_pause_resumes_without_repeating_completed_batches(self):

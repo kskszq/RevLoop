@@ -13,6 +13,10 @@ class PermanentTaskError(RuntimeError):
     """An error that must not be retried."""
 
 
+class QueueLeaseBusy(RuntimeError):
+    """Leave a claimed Redis delivery pending while its durable owner is running."""
+
+
 class TaskQueue:
     STREAM = "evoagent:review:stream"
     DLQ = "evoagent:review:dlq"
@@ -72,6 +76,8 @@ class TaskQueue:
         try:
             self.handler(envelope["payload"])
             return True
+        except QueueLeaseBusy:
+            raise
         except PermanentTaskError as exc:
             self._dead_letter(envelope, str(exc))
             return False

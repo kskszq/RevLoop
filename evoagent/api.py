@@ -12,6 +12,7 @@ from .config import Settings
 from .auth import Principal
 from .batch_review import ReviewConflict
 from .github import verify_signature
+from .github_review import REPOSITORY
 from .metrics import metrics
 from .modes import public_taxonomy, resolve_mode
 from .report import to_markdown
@@ -181,6 +182,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)})
                 return
             self._send_json(200, result)
+            return
+        if path == "/v1/review-settings":
+            repository = self.service.store.github_repository(principal.tenant_id, query.get("repository", [""])[0].strip())
+            if not REPOSITORY.fullmatch(repository) or repository.split("/")[1] in {".", ".."}:
+                self._send_json(400, {"error": "Invalid repository name"})
+            elif not principal.can("manage") or not self.service.store.repository_allowed(principal.tenant_id, repository):
+                self._send_json(403, {"error": "permission denied"})
+            else:
+                self._send_json(200, {"publication": self.service.github_review.publication_policy(principal.tenant_id, repository)})
             return
         if path == "/api/skills":
             self._send_json(200, {
@@ -404,6 +414,29 @@ class ApiHandler(BaseHTTPRequestHandler):
                         "mode": str(payload.get("mode", "")),
                     },
                 )
+                return
+            if path == "/v1/reviews/github":
+                principal = self._principal("review")
+                payload = self._read_json(body)
+                result = self.service.github_review.enqueue_url(payload.get("pr_url"), principal.tenant_id)
+                self.service.store.audit(principal.tenant_id, principal.username, "review.github.create",
+                                         result["task_id"], {"duplicate": result["duplicate"]})
+                self._send_json(202, result)
+                return
+            if path == "/v1/review-settings":
+                principal = self._principal("manage")
+                payload = self._read_json(body)
+                repository = self.service.store.github_repository(principal.tenant_id, str(payload.get("repository", "")).strip())
+                publication = payload.get("publication")
+                if (not REPOSITORY.fullmatch(repository) or repository.split("/")[1] in {".", ".."}
+                        or not isinstance(publication, str)
+                        or publication not in {"off", "summary", "inline"}):
+                    raise ValueError("Invalid repository or publication mode")
+                self.service._authorize_repository(principal.tenant_id, repository)
+                self.service.store.save_repository_publication(principal.tenant_id, repository, publication)
+                self.service.store.audit(principal.tenant_id, principal.username, "review.publication", repository,
+                                         {"publication": publication})
+                self._send_json(200, {"publication": publication})
                 return
             if path == "/webhooks/github":
                 if self.headers.get("X-GitHub-Event", "") != "pull_request":
